@@ -38,6 +38,27 @@ public sealed class PredictionAnalyzerTests
     }
 
     [TestMethod]
+    public void Analyze_PreservesSourceOrderForMathematicallyEqualProbabilities()
+    {
+        const string response = """
+            {
+              "predictions": [
+                { "probability": 0.90, "tagId": "first", "tagName": "Airplane" },
+                { "probability": 9e-1, "tagId": "second", "tagName": "Train" },
+                { "probability": 0.9000, "tagId": "third", "tagName": "Car" }
+              ]
+            }
+            """;
+
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        Assert.AreEqual(PredictionResponseStatus.Valid, analysis.ResponseStatus);
+        CollectionAssert.AreEqual(
+            new[] { "first", "second", "third" },
+            analysis.Predictions.Select(prediction => prediction.tagId).ToArray());
+    }
+
+    [TestMethod]
     public void Analyze_LimitsPredictionsToTopThree()
     {
         const string response = """
@@ -245,6 +266,57 @@ public sealed class PredictionAnalyzerTests
         Assert.AreEqual(PredictionResponseStatus.Valid, analysis.ResponseStatus);
         Assert.AreEqual(expectedState, analysis.State);
         Assert.HasCount(1, analysis.Predictions);
+    }
+
+    [TestMethod]
+    [DataRow("-0")]
+    [DataRow("-0.0")]
+    [DataRow("-0e100")]
+    [DataRow("0e-100")]
+    public void Analyze_CanonicalizesEveryExactZeroToPositiveFloatZero(string probability)
+    {
+        var response = $$"""
+            { "predictions": [{ "probability": {{probability}}, "tagName": "Car" }] }
+            """;
+
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        Assert.AreEqual(PredictionResponseStatus.Valid, analysis.ResponseStatus);
+        Assert.AreEqual(ImageState.Failure, analysis.State);
+        Assert.AreEqual(0, BitConverter.SingleToInt32Bits(analysis.MostLikelyPrediction!.probability));
+        Assert.AreEqual(0D, analysis.MostLikelyPrediction.Percent);
+    }
+
+    [TestMethod]
+    public void Analyze_RejectsHugePositiveAndNegativeExponentsWithoutThrowing()
+    {
+        var exponentDigits = new string('9', 100);
+
+        foreach (var probability in new[] { $"1e+{exponentDigits}", $"1e-{exponentDigits}" })
+        {
+            var response = $$"""
+                { "predictions": [{ "probability": {{probability}}, "tagName": "Car" }] }
+                """;
+
+            AssertMalformed(PredictionAnalyzer.Analyze(response));
+        }
+    }
+
+    [TestMethod]
+    public void Analyze_RejectsHugeSignificandsWithoutThrowing()
+    {
+        foreach (var probability in new[]
+        {
+            $"0.{new string('1', 200)}",
+            new string('9', 10_000)
+        })
+        {
+            var response = $$"""
+                { "predictions": [{ "probability": {{probability}}, "tagName": "Car" }] }
+                """;
+
+            AssertMalformed(PredictionAnalyzer.Analyze(response));
+        }
     }
 
     [TestMethod]

@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Numerics;
 using System.Text;
 using System.Text.Json;
 
@@ -74,7 +73,9 @@ public static class PredictionAnalyzer
                 predictions.Add(new ValidatedPrediction(
                     new Prediction
                     {
-                        probability = probabilityElement.GetSingle(),
+                        // JSON negative-zero forms are mathematically zero. Canonicalize before
+                        // the display model can preserve a negative IEEE-754 sign bit.
+                        probability = exactProbability.IsZero ? 0F : probabilityElement.GetSingle(),
                         tagId = tagId,
                         tagName = tagNameElement.GetString()!
                     },
@@ -131,16 +132,23 @@ public static class PredictionAnalyzer
     /// </summary>
     private sealed class ExactJsonNumber : IComparable<ExactJsonNumber>
     {
-        private ExactJsonNumber(bool isNegative, bool isZero, string digits, BigInteger integerDigits)
+        // Custom Vision emits short probability decimals. These deliberately generous limits
+        // retain ordinary scientific notation while bounding every allocation and numeric parse.
+        private const int MaximumRawTokenCharacters = 256;
+        private const int MaximumSignificandDigits = 128;
+        private const int MaximumExponentDigits = 5;
+        private const int MaximumAbsoluteExponent = 10_000;
+
+        private ExactJsonNumber(bool isNegative, bool isZero, string digits, int decimalPosition)
         {
             IsNegative = isNegative;
             IsZero = isZero;
             this.digits = digits;
-            this.integerDigits = integerDigits;
+            this.decimalPosition = decimalPosition;
         }
 
         private readonly string digits;
-        private readonly BigInteger integerDigits;
+        private readonly int decimalPosition;
 
         public bool IsNegative { get; }
         public bool IsZero { get; }
@@ -158,7 +166,7 @@ public static class PredictionAnalyzer
         public static bool TryParse(string raw, out ExactJsonNumber value)
         {
             value = null!;
-            if (string.IsNullOrEmpty(raw))
+            if (string.IsNullOrEmpty(raw) || raw.Length > MaximumRawTokenCharacters)
             {
                 return false;
             }
@@ -173,9 +181,37 @@ public static class PredictionAnalyzer
             var exponentIndex = raw.IndexOfAny(['e', 'E'], index);
             var significandEnd = exponentIndex >= 0 ? exponentIndex : raw.Length;
             var decimalIndex = raw.IndexOf('.', index, significandEnd - index);
-            var fractionalDigits = decimalIndex >= 0 ? significandEnd - decimalIndex - 1 : 0;
-            var digitsBuilder = new StringBuilder(significandEnd - index);
+            var significandDigits = significandEnd - index - (decimalIndex >= 0 ? 1 : 0);
+            if (significandDigits is <= 0 or > MaximumSignificandDigits)
+            {
+                return false;
+            }
 
+            var exponent = 0;
+            if (exponentIndex >= 0)
+            {
+                var exponentDigitsStart = exponentIndex + 1;
+                if (exponentDigitsStart < raw.Length &&
+                    raw[exponentDigitsStart] is '+' or '-')
+                {
+                    exponentDigitsStart++;
+                }
+
+                var exponentDigits = raw.Length - exponentDigitsStart;
+                if (exponentDigits is <= 0 or > MaximumExponentDigits ||
+                    !int.TryParse(
+                        raw.AsSpan(exponentIndex + 1),
+                        NumberStyles.AllowLeadingSign,
+                        CultureInfo.InvariantCulture,
+                        out exponent) ||
+                    exponent is < -MaximumAbsoluteExponent or > MaximumAbsoluteExponent)
+                {
+                    return false;
+                }
+            }
+
+            var fractionalDigits = decimalIndex >= 0 ? significandEnd - decimalIndex - 1 : 0;
+            var digitsBuilder = new StringBuilder(significandDigits);
             for (var position = index; position < significandEnd; position++)
             {
                 var character = raw[position];
@@ -194,21 +230,10 @@ public static class PredictionAnalyzer
 
             if (firstSignificantDigit == allDigits.Length)
             {
-                // The exponent cannot change a mathematical zero and JsonDocument already
-                // validated its lexical grammar, so no potentially enormous parse is needed.
-                value = new ExactJsonNumber(isNegative, true, "0", BigInteger.Zero);
+                // Exponents cannot change mathematical zero. Also discard a lexical minus so
+                // exact zero is canonical before later conversion to the display model.
+                value = new ExactJsonNumber(false, true, "0", 0);
                 return true;
-            }
-
-            var exponent = BigInteger.Zero;
-            if (exponentIndex >= 0 &&
-                !BigInteger.TryParse(
-                    raw.AsSpan(exponentIndex + 1),
-                    NumberStyles.AllowLeadingSign,
-                    CultureInfo.InvariantCulture,
-                    out exponent))
-            {
-                return false;
             }
 
             var significantDigits = allDigits[firstSignificantDigit..];
@@ -241,7 +266,7 @@ public static class PredictionAnalyzer
                 return IsNegative ? -1 : 1;
             }
 
-            var magnitudeComparison = integerDigits.CompareTo(other.integerDigits);
+            var magnitudeComparison = decimalPosition.CompareTo(other.decimalPosition);
             if (magnitudeComparison == 0)
             {
                 var length = Math.Max(digits.Length, other.digits.Length);

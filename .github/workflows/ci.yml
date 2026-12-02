@@ -36,6 +36,9 @@ jobs:
       - name: Test
         run: dotnet test BlazorVision.sln --configuration Release --no-build --no-restore
 
+      - name: Test browser lifecycle
+        run: node BlazorVision.Tests/js/site.lifecycle.test.js
+
       - name: Audit packages for known vulnerabilities
         shell: bash
         run: |

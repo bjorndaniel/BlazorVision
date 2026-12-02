@@ -14,6 +14,7 @@ Run these commands in order from the repository root:
 dotnet restore BlazorVision.sln
 dotnet build BlazorVision.sln --configuration Release --no-restore
 dotnet test BlazorVision.sln --configuration Release --no-build
+node BlazorVision.Tests/js/site.lifecycle.test.js
 ```
 
 ## Run locally

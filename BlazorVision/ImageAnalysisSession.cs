@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Text;
 
 namespace BlazorVision;
 
@@ -11,6 +12,14 @@ public sealed class ImageAnalysisSession : IDisposable
     public const string EmptyResponseMessage = "The prediction service returned no matches for this image. Please try another image.";
     public const string UnexpectedErrorMessage = "We couldn't analyze this image. Please try again.";
 
+    /// <summary>
+    /// Maximum accepted prediction response size. One MiB comfortably exceeds normal Custom
+    /// Vision JSON while bounding browser memory and parser work for hostile service responses.
+    /// </summary>
+    public const int MaximumResponseBodyBytes = 1024 * 1024;
+
+    private const int ResponseReadBufferBytes = 8192;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly object gate = new();
     private readonly HttpClient httpClient;
     private readonly string predictionUrl;
@@ -172,7 +181,13 @@ public sealed class ImageAnalysisSession : IDisposable
                 return;
             }
 
-            var result = await response.Content.ReadAsStringAsync(cancellationToken);
+            var result = await ReadResponseBodyAsync(response.Content, cancellationToken);
+            if (result is null)
+            {
+                FailSelection(selectionId, MalformedResponseMessage);
+                return;
+            }
+
             ApplyAnalysis(selectionId, PredictionAnalyzer.Analyze(result));
         }
         catch (HttpRequestException)
@@ -229,6 +244,52 @@ public sealed class ImageAnalysisSession : IDisposable
         }
 
         Cancel(cancellation);
+    }
+
+    private static async Task<string?> ReadResponseBodyAsync(
+        HttpContent content,
+        CancellationToken cancellationToken)
+    {
+        var declaredLength = content.Headers.ContentLength;
+        if (declaredLength > MaximumResponseBodyBytes)
+        {
+            return null;
+        }
+
+        await using var responseStream = await content.ReadAsStreamAsync(cancellationToken);
+        var initialCapacity = declaredLength is >= 0
+            ? (int)declaredLength.Value
+            : 0;
+        using var body = new MemoryStream(initialCapacity);
+        var buffer = new byte[ResponseReadBufferBytes];
+
+        while (true)
+        {
+            var bytesRemaining = MaximumResponseBodyBytes - (int)body.Length;
+            var bytesRead = await responseStream.ReadAsync(
+                buffer.AsMemory(0, Math.Min(buffer.Length, bytesRemaining + 1)),
+                cancellationToken);
+            if (bytesRead == 0)
+            {
+                break;
+            }
+
+            if (bytesRead > bytesRemaining)
+            {
+                return null;
+            }
+
+            body.Write(buffer, 0, bytesRead);
+        }
+
+        try
+        {
+            return StrictUtf8.GetString(body.GetBuffer(), 0, (int)body.Length);
+        }
+        catch (DecoderFallbackException)
+        {
+            return null;
+        }
     }
 
     private static byte[] DecodeImageDataUrl(string imageDataUrl)

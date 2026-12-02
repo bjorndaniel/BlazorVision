@@ -92,6 +92,28 @@ public sealed class ImageAnalysisSessionTests
     }
 
     [TestMethod]
+    public async Task AnalyzeAsync_OversizedSuccessfulResponseStopsAtLimitAndReturnsSafeFailure()
+    {
+        var responseBytes = new byte[ImageAnalysisSession.MaximumResponseBodyBytes + 1024];
+        var responseStream = new TrackingNonSeekableStream(responseBytes);
+        var content = new StreamContent(responseStream);
+        Assert.IsNull(content.Headers.ContentLength);
+
+        using var session = CreateSession((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = content
+        }));
+        var selectionId = session.BeginSelection();
+
+        await session.AnalyzeAsync(selectionId, FirstImage);
+
+        Assert.AreEqual(ImageAnalysisSession.MaximumResponseBodyBytes + 1, responseStream.BytesRead);
+        Assert.AreEqual(ImageState.Failure, session.State);
+        Assert.AreEqual(ImageAnalysisSession.MalformedResponseMessage, session.ErrorMessage);
+        Assert.IsEmpty(session.Analysis.Predictions);
+    }
+
+    [TestMethod]
     public async Task Dispose_CancelsOutstandingRequestAndPreventsCompletionFromApplying()
     {
         var requestStarted = new TaskCompletionSource<CancellationToken>(
@@ -234,5 +256,21 @@ public sealed class ImageAnalysisSessionTests
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken) => response(request, cancellationToken);
+    }
+
+    private sealed class TrackingNonSeekableStream(byte[] buffer) : MemoryStream(buffer)
+    {
+        public override bool CanSeek => false;
+
+        public int BytesRead { get; private set; }
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> destination,
+            CancellationToken cancellationToken = default)
+        {
+            var bytesRead = await base.ReadAsync(destination, cancellationToken);
+            BytesRead += bytesRead;
+            return bytesRead;
+        }
     }
 }

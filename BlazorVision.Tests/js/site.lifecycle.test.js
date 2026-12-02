@@ -202,12 +202,78 @@ async function explicitDisposalCancellationCleansOutstandingOperation() {
     });
 }
 
+async function separateOwnersDoNotCancelEachOthersWork() {
+    const environment = createEnvironment();
+    const lifecycle = createImageLifecycle(environment);
+    const firstOwnerOldPromise = lifecycle.readImage(validInput, "first-owner", 40);
+    const secondOwnerPromise = lifecycle.readImage(validInput, "second-owner", 50);
+    const firstOwnerOldReader = environment.readers[0];
+    const secondOwnerReader = environment.readers[1];
+
+    const firstOwnerNewPromise = lifecycle.readImage(validInput, "first-owner", 41);
+
+    assert.equal(firstOwnerOldReader.abortCount, 1);
+    assert.equal(secondOwnerReader.abortCount, 0);
+    assert.equal(typeof secondOwnerReader.onload, "function");
+    assert.equal(environment.timers.get(2).clearCount, 0);
+
+    secondOwnerReader.succeed("data:image/png;base64,Ag==");
+    environment.images[0].onload();
+    assert.deepEqual(await secondOwnerPromise, {
+        selectionId: 50,
+        succeeded: true,
+        dataUrl: "data:image/png;base64,Ag=="
+    });
+
+    assert.equal(lifecycle.cancelImageRead("first-owner", 41), true);
+    assert.deepEqual(await firstOwnerOldPromise, {
+        selectionId: 40,
+        succeeded: false,
+        dataUrl: null
+    });
+    assert.deepEqual(await firstOwnerNewPromise, {
+        selectionId: 41,
+        succeeded: false,
+        dataUrl: null
+    });
+}
+
+async function capturedLateCallbackCannotCompleteSupersedingOperation() {
+    const environment = createEnvironment();
+    const lifecycle = createImageLifecycle(environment);
+    const oldPromise = lifecycle.readImage(validInput, "component", 60);
+    environment.readers[0].succeed("data:image/png;base64,AQ==");
+    const capturedLateCallback = environment.images[0].onload;
+
+    const newPromise = lifecycle.readImage(validInput, "component", 61);
+    capturedLateCallback();
+
+    assert.equal(environment.readers[1].abortCount, 0);
+    assert.equal(typeof environment.readers[1].onload, "function");
+    assert.equal(environment.timers.get(2).clearCount, 0);
+    environment.readers[1].succeed("data:image/png;base64,Ag==");
+    environment.images[1].onload();
+
+    assert.deepEqual(await oldPromise, {
+        selectionId: 60,
+        succeeded: false,
+        dataUrl: null
+    });
+    assert.deepEqual(await newPromise, {
+        selectionId: 61,
+        succeeded: true,
+        dataUrl: "data:image/png;base64,Ag=="
+    });
+}
+
 (async function run() {
     await pendingProbeIsImmediatelyCleanedWhenSuperseded();
     await invalidSelectionStillSupersedesLoadingReader();
     await timeoutCleanupOrdersAbortAndIsIdempotent();
     await explicitDisposalCancellationCleansOutstandingOperation();
-    console.log("site lifecycle harness: 4 tests passed");
+    await separateOwnersDoNotCancelEachOthersWork();
+    await capturedLateCallbackCannotCompleteSupersedingOperation();
+    console.log("site lifecycle harness: 6 tests passed");
 })().catch(function (error) {
     console.error(error);
     process.exitCode = 1;
