@@ -1,6 +1,9 @@
 ﻿@page "/"
-@inject HttpClient  _httpClient
+@using System.Globalization
+@implements IAsyncDisposable
+@inject HttpClient HttpClient
 @inject IJSRuntime JSRuntime
+
 <div class="row">
     <div class="col text-center">
         <h3>BlazorVision - having some fun with <a href="https://customvision.ai">Custom vision</a> and <a href="https://blazor.net">Blazor</a></h3>
@@ -10,82 +13,202 @@
 <br />
 <div class="row justify-content-center">
     <div class="col text-center">
-        <p>Upload an image to get a prediction</p>
-        <input id="fileInput" type="file" @onchange="@((e) => { State = ImageState.Loading; })">
+        <label class="d-block" for="fileInput">Upload an image to get a prediction</label>
+        <input id="fileInput"
+               type="file"
+               accept="image/jpeg,image/png,image/gif,image/bmp"
+               aria-describedby="imageUploadLimits"
+               @ref="fileInput"
+               @onchange="ImageSelected">
+        <small id="imageUploadLimits" class="d-block text-muted">
+            JPEG, PNG, GIF, or BMP; maximum 4 MiB, 8,192 pixels per side, and 40 megapixels.
+        </small>
     </div>
 </div>
 <br />
 <div class="row justify-content-center">
     <div class="col text-center">
-        <img id="imgPreview" style="max-width:400px;" @onload="FileAdded" />
-        <input id="hfImage" type="hidden" @bind="@Image" />
+        @if (!string.IsNullOrEmpty(Session.PreviewImage))
+        {
+            <img id="imgPreview" class="image-preview" src="@Session.PreviewImage" alt="Preview of the selected image" />
+        }
     </div>
 </div>
 <div class="row justify-content-center">
-    <div class="col text-center">
-        @switch (State)
+    <div class="col-md-8 text-center prediction-status">
+        @switch (Session.State)
         {
             case ImageState.Loading:
-                <h3>Loading image...</h3>
+                <div role="status" aria-live="polite">
+                    <h3>Loading image...</h3>
+                </div>
                 break;
             case ImageState.Analyzing:
-                <h3>Analyzing image...</h3>
+                <div role="status" aria-live="polite">
+                    <h3>Analyzing image...</h3>
+                </div>
                 break;
             case ImageState.Done:
-                <h3>@PredictionResult?.Result</h3>
+                if (Session.Analysis.MostLikelyPrediction is { } winner)
+                {
+                    <div class="alert alert-success" role="status" aria-live="polite">
+                        <h3 class="mb-0">Confident match: @winner.tagName (@FormatPercentage(winner.probability))</h3>
+                    </div>
+                }
                 break;
             case ImageState.Failure:
-                <h3>I'm not sure what this is but probably not a plane, train or automobile...</h3>
-                break;
-            default:
-                <h3></h3>
+                if (!string.IsNullOrEmpty(Session.ErrorMessage))
+                {
+                    <div class="alert alert-danger" role="alert" aria-live="assertive">
+                        <h3 class="mb-0">@Session.ErrorMessage</h3>
+                    </div>
+                }
+                else if (Session.Analysis.MostLikelyPrediction is { } mostLikely)
+                {
+                    <div class="alert alert-secondary" role="status" aria-live="polite">
+                        <h3 class="mb-0">No confident match. Most likely: @mostLikely.tagName (@FormatPercentage(mostLikely.probability)).</h3>
+                    </div>
+                }
                 break;
         }
 
+        @if ((Session.State == ImageState.Done || Session.State == ImageState.Failure) &&
+             string.IsNullOrEmpty(Session.ErrorMessage) &&
+             Session.Analysis.Predictions.Count > 0)
+        {
+            <section class="prediction-rankings text-left" aria-labelledby="prediction-rankings-heading">
+                <h4 id="prediction-rankings-heading" class="text-center">Ranked predictions</h4>
+                <ol class="list-unstyled mb-0">
+                    @for (var index = 0; index < Session.Analysis.Predictions.Count; index++)
+                    {
+                        var prediction = Session.Analysis.Predictions[index];
+                        var isWinner = Session.State == ImageState.Done && index == 0;
+                        var labelId = $"prediction-label-{index}";
+
+                        <li class="prediction-result @(isWinner ? "prediction-winner" : string.Empty)">
+                            <div class="d-flex justify-content-between align-items-center mb-1">
+                                <span id="@labelId" class="prediction-label">
+                                    <strong>@(index + 1). @prediction.tagName</strong>
+                                    @if (isWinner)
+                                    {
+                                        <span class="badge badge-success ml-2">Confident match</span>
+                                    }
+                                </span>
+                                <span class="prediction-percentage">@FormatPercentage(prediction.probability)</span>
+                            </div>
+                            <div class="progress">
+                                <div class="progress-bar @(isWinner ? "bg-success" : "bg-secondary")"
+                                     role="progressbar"
+                                     aria-labelledby="@labelId"
+                                     aria-valuenow="@FormatProgressValue(prediction.probability)"
+                                     aria-valuemin="0"
+                                     aria-valuemax="100"
+                                     aria-valuetext="@FormatPercentage(prediction.probability)"
+                                     style="@FormatProgressStyle(prediction.probability)">
+                                    <span class="sr-only">@FormatPercentage(prediction.probability)</span>
+                                </div>
+                            </div>
+                        </li>
+                    }
+                </ol>
+            </section>
+        }
     </div>
-
 </div>
-@functions
-{
-    private string? Image { get; set; }
-    private Prediction? PredictionResult { get; set; }
-    private ImageState State { get; set; }
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
+@code
+{
+    private readonly string operationOwner = Guid.NewGuid().ToString("N");
+    private ElementReference fileInput;
+    private ImageAnalysisSession Session { get; set; } = default!;
+
+    protected override void OnInitialized()
     {
-        var dotNetObjRef = DotNetObjectReference.Create(this);
-        await JSRuntime.InvokeVoidAsync("registerDotnet", dotNetObjRef);
+        Session = new ImageAnalysisSession(
+            HttpClient,
+            Configuration.CustomVisionUrl,
+            Configuration.PredictionKey,
+            Configuration.ContentType);
     }
 
-    protected async Task FileAdded()
+    private async Task ImageSelected(ChangeEventArgs _)
     {
-        if (string.IsNullOrEmpty(Image))
-        {
-            return;
-        }
-        State = ImageState.Analyzing;
-        PredictionResult = null;
+        var selectionId = Session.BeginSelection();
         StateHasChanged();
-        var imageBytes = Convert.FromBase64String(Image?.Split(new char[] { ',' })[1]);
-        using (var content = new ByteArrayContent(imageBytes))
+
+        try
         {
-            _httpClient.DefaultRequestHeaders.Add("Prediction-Key", Configuration.PredictionKey);
-            content.Headers.ContentType = new MediaTypeHeaderValue(Configuration.ContentType);
-            var response = await _httpClient.PostAsync(Configuration.CustomVisionUrl, content);
-            var result = await response.Content.ReadAsStringAsync();
-            var predictions = JsonSerializer.Deserialize<Predictions>(result);
-            var mostLikely = predictions?.predictions.OrderByDescending(_ => _.probability).FirstOrDefault();
-            Console.WriteLine(JsonSerializer.Serialize(mostLikely));
-            if (mostLikely != null && mostLikely.probability > 0.75)
+            var result = await JSRuntime.InvokeAsync<ImageReadResult>(
+                "blazorVision.readImage",
+                fileInput,
+                operationOwner,
+                selectionId);
+
+            if (result is null ||
+                result.SelectionId != selectionId ||
+                !result.Succeeded ||
+                string.IsNullOrEmpty(result.DataUrl))
             {
-                PredictionResult = mostLikely;
-                State = ImageState.Done;
+                Session.FailSelection(selectionId);
+                return;
             }
-            else
-            {
-                State = ImageState.Failure;
-            }
+
+            var analysisTask = Session.AnalyzeAsync(selectionId, result.DataUrl);
             StateHasChanged();
+            await analysisTask;
         }
+        catch (Exception)
+        {
+            Session.FailSelection(selectionId);
+        }
+        finally
+        {
+            if (Session.IsCurrentSelection(selectionId) && Session.State == ImageState.Loading)
+            {
+                Session.FailSelection(selectionId);
+            }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("blazorVision.cancelImageRead", operationOwner);
+        }
+        catch (JSException)
+        {
+            // The browser runtime may already be disconnected while the component is disposing.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The JS runtime may have been disposed first during application shutdown.
+        }
+        catch (InvalidOperationException)
+        {
+            // Interop is unavailable if disposal races renderer shutdown.
+        }
+        finally
+        {
+            Session?.Dispose();
+        }
+    }
+
+    private static float NormalizeProbability(float probability) => Math.Clamp(probability, 0F, 1F);
+
+    private static string FormatPercentage(float probability) =>
+        NormalizeProbability(probability).ToString("0.##%", CultureInfo.InvariantCulture);
+
+    private static string FormatProgressValue(float probability) =>
+        (NormalizeProbability(probability) * 100F).ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static string FormatProgressStyle(float probability) =>
+        $"width: {FormatProgressValue(probability)}%;";
+
+    private sealed class ImageReadResult
+    {
+        public long SelectionId { get; set; }
+        public bool Succeeded { get; set; }
+        public string? DataUrl { get; set; }
     }
 }
