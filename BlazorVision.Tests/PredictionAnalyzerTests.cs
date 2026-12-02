@@ -4,7 +4,7 @@ namespace BlazorVision.Tests;
 public sealed class PredictionAnalyzerTests
 {
     [TestMethod]
-    public void Analyze_SelectsPredictionWithHighestProbability()
+    public void Analyze_OrdersPredictionsByDescendingProbability()
     {
         const string response = """
             {
@@ -19,8 +19,34 @@ public sealed class PredictionAnalyzerTests
         var analysis = PredictionAnalyzer.Analyze(response);
 
         Assert.AreEqual(ImageState.Done, analysis.State);
+        CollectionAssert.AreEqual(
+            new[] { "highest", "last", "first" },
+            analysis.Predictions.Select(prediction => prediction.tagId).ToArray());
         Assert.IsNotNull(analysis.MostLikelyPrediction);
-        Assert.AreEqual("highest", analysis.MostLikelyPrediction.tagId);
+        Assert.AreSame(analysis.Predictions[0], analysis.MostLikelyPrediction);
+    }
+
+    [TestMethod]
+    public void Analyze_LimitsPredictionsToTopThree()
+    {
+        const string response = """
+            {
+              "predictions": [
+                { "probability": 0.20, "tagId": "fifth", "tagName": "Other" },
+                { "probability": 0.95, "tagId": "first", "tagName": "Airplane" },
+                { "probability": 0.40, "tagId": "fourth", "tagName": "Other" },
+                { "probability": 0.80, "tagId": "third", "tagName": "Car" },
+                { "probability": 0.90, "tagId": "second", "tagName": "Train" }
+              ]
+            }
+            """;
+
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        Assert.HasCount(3, analysis.Predictions);
+        CollectionAssert.AreEqual(
+            new[] { "first", "second", "third" },
+            analysis.Predictions.Select(prediction => prediction.tagId).ToArray());
     }
 
     [TestMethod]
@@ -44,6 +70,27 @@ public sealed class PredictionAnalyzerTests
     }
 
     [TestMethod]
+    public void Analyze_RetainsPredictionsBelowConfidenceThreshold()
+    {
+        const string response = """
+            {
+              "predictions": [
+                { "probability": 0.75, "tagId": "threshold", "tagName": "Train" },
+                { "probability": 0.60, "tagId": "below", "tagName": "Car" }
+              ]
+            }
+            """;
+
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        Assert.AreEqual(ImageState.Failure, analysis.State);
+        CollectionAssert.AreEqual(
+            new[] { "threshold", "below" },
+            analysis.Predictions.Select(prediction => prediction.tagId).ToArray());
+        Assert.AreSame(analysis.Predictions[0], analysis.MostLikelyPrediction);
+    }
+
+    [TestMethod]
     public void Analyze_ReturnsFailureForEmptyPredictionCollection()
     {
         const string response = """{ "predictions": [] }""";
@@ -51,6 +98,7 @@ public sealed class PredictionAnalyzerTests
         var analysis = PredictionAnalyzer.Analyze(response);
 
         Assert.AreEqual(ImageState.Failure, analysis.State);
+        Assert.IsEmpty(analysis.Predictions);
         Assert.IsNull(analysis.MostLikelyPrediction);
     }
 
@@ -62,6 +110,7 @@ public sealed class PredictionAnalyzerTests
         var analysis = PredictionAnalyzer.Analyze(response);
 
         Assert.AreEqual(ImageState.Failure, analysis.State);
+        Assert.IsEmpty(analysis.Predictions);
         Assert.IsNull(analysis.MostLikelyPrediction);
     }
 }

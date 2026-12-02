@@ -11,21 +11,26 @@ public static class PredictionAnalyzer
         try
         {
             var predictions = JsonSerializer.Deserialize<Predictions>(response);
-            var mostLikely = predictions?.predictions?
+            var topPredictions = predictions?.predictions?
                 .OrderByDescending(prediction => prediction.probability)
-                .FirstOrDefault();
+                .Take(3)
+                .ToArray() ?? [];
 
+            var mostLikely = topPredictions.FirstOrDefault();
             var state = mostLikely is not null && mostLikely.probability > ConfidenceThreshold
                 ? ImageState.Done
                 : ImageState.Failure;
 
-            return new PredictionAnalysis(state, mostLikely);
+            return new PredictionAnalysis(state, topPredictions);
         }
         catch (JsonException)
         {
-            return new PredictionAnalysis(ImageState.Failure, null);
+            return new PredictionAnalysis(ImageState.Failure, []);
         }
     }
 }
 
-public readonly record struct PredictionAnalysis(ImageState State, Prediction? MostLikelyPrediction);
+public readonly record struct PredictionAnalysis(ImageState State, IReadOnlyList<Prediction> Predictions)
+{
+    public Prediction? MostLikelyPrediction => Predictions?.FirstOrDefault();
+}
