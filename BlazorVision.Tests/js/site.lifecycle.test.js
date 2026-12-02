@@ -268,6 +268,55 @@ async function capturedLateCallbackCannotCompleteSupersedingOperation() {
     });
 }
 
+async function assertAcceptedBoundary(fileSize, width, height, selectionId) {
+    const environment = createEnvironment();
+    const lifecycle = createImageLifecycle(environment);
+    const input = {
+        files: [{ size: fileSize, type: "image/png" }]
+    };
+    const dataUrl = "data:image/png;base64,AQ==";
+    const promise = lifecycle.readImage(input, "component", selectionId);
+    const reader = environment.readers[0];
+
+    reader.succeed(dataUrl);
+    const probe = environment.images[0];
+    probe.naturalWidth = width;
+    probe.naturalHeight = height;
+    probe.onload();
+
+    assert.deepEqual(await promise, {
+        selectionId: selectionId,
+        succeeded: true,
+        dataUrl: dataUrl
+    });
+    assert.equal(reader.abortCount, 0);
+    assert.equal(reader.onload, null);
+    assert.equal(reader.onerror, null);
+    assert.equal(reader.onabort, null);
+    assert.equal(probe.onload, null);
+    assert.equal(probe.onerror, null);
+    assert.equal(probe.src, "");
+    assert.deepEqual(probe.assignedSources, [dataUrl, ""]);
+    assert.equal(environment.timers.get(1).clearCount, 1);
+    assert.equal(lifecycle.cancelImageRead("component", selectionId), false);
+}
+
+async function maximumFileSizeIsAccepted() {
+    await assertAcceptedBoundary(4 * 1024 * 1024, 1, 1, 70);
+}
+
+async function maximumWidthIsAccepted() {
+    await assertAcceptedBoundary(10, 8192, 1, 71);
+}
+
+async function maximumHeightIsAccepted() {
+    await assertAcceptedBoundary(10, 1, 8192, 72);
+}
+
+async function maximumPixelCountIsAccepted() {
+    await assertAcceptedBoundary(10, 8000, 5000, 73);
+}
+
 async function oversizedFileIsRejectedBeforeReadAndSupersedesPriorWork() {
     const environment = createEnvironment();
     const lifecycle = createImageLifecycle(environment);
@@ -397,12 +446,16 @@ async function mismatchedDataUrlMediaTypeFailsBeforeProbe() {
     await explicitDisposalCancellationCleansOutstandingOperation();
     await separateOwnersDoNotCancelEachOthersWork();
     await capturedLateCallbackCannotCompleteSupersedingOperation();
+    await maximumFileSizeIsAccepted();
+    await maximumWidthIsAccepted();
+    await maximumHeightIsAccepted();
+    await maximumPixelCountIsAccepted();
     await oversizedFileIsRejectedBeforeReadAndSupersedesPriorWork();
     await unsupportedImageMimeTypeIsRejectedBeforeRead();
     await overDimensionProbeFailsAndCleansImmediatelyAndIdempotently();
     await overPixelCountProbeFailsAndCleansImmediately();
     await mismatchedDataUrlMediaTypeFailsBeforeProbe();
-    console.log("site lifecycle harness: 11 tests passed");
+    console.log("site lifecycle harness: 15 tests passed");
 })().catch(function (error) {
     console.error(error);
     process.exitCode = 1;
