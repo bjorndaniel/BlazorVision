@@ -59,32 +59,27 @@
 
     protected async Task FileAdded()
     {
-        if (string.IsNullOrEmpty(Image))
+        var image = Image;
+        if (string.IsNullOrEmpty(image))
         {
             return;
         }
         State = ImageState.Analyzing;
         PredictionResult = null;
         StateHasChanged();
-        var imageBytes = Convert.FromBase64String(Image?.Split(new char[] { ',' })[1]);
+        var imageBytes = Convert.FromBase64String(image.Split(new char[] { ',' })[1]);
         using (var content = new ByteArrayContent(imageBytes))
         {
             _httpClient.DefaultRequestHeaders.Add("Prediction-Key", Configuration.PredictionKey);
             content.Headers.ContentType = new MediaTypeHeaderValue(Configuration.ContentType);
             var response = await _httpClient.PostAsync(Configuration.CustomVisionUrl, content);
             var result = await response.Content.ReadAsStringAsync();
-            var predictions = JsonSerializer.Deserialize<Predictions>(result);
-            var mostLikely = predictions?.predictions.OrderByDescending(_ => _.probability).FirstOrDefault();
-            Console.WriteLine(JsonSerializer.Serialize(mostLikely));
-            if (mostLikely != null && mostLikely.probability > 0.75)
-            {
-                PredictionResult = mostLikely;
-                State = ImageState.Done;
-            }
-            else
-            {
-                State = ImageState.Failure;
-            }
+            var analysis = PredictionAnalyzer.Analyze(result);
+            Console.WriteLine(JsonSerializer.Serialize(analysis.MostLikelyPrediction));
+            PredictionResult = analysis.State == ImageState.Done
+                ? analysis.MostLikelyPrediction
+                : null;
+            State = analysis.State;
             StateHasChanged();
         }
     }

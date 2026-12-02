@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-audit-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET from global.json
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: |
+            BlazorVision/BlazorVision.csproj
+            BlazorVision.Tests/BlazorVision.Tests.csproj
+
+      - name: Restore
+        run: dotnet restore BlazorVision.sln
+
+      - name: Build
+        run: dotnet build BlazorVision.sln --configuration Release --no-restore --warnaserror
+
+      - name: Test
+        run: dotnet test BlazorVision.sln --configuration Release --no-build --no-restore
+
+      - name: Audit packages for known vulnerabilities
+        shell: bash
+        run: |
+          set -euo pipefail
+          audit_file="$(mktemp)"
+          trap 'rm -f "$audit_file"' EXIT
+
+          jq --version
+          if dotnet package list --project BlazorVision.sln --vulnerable --include-transitive --no-restore --format json --output-version 1 > "$audit_file"; then
+            jq . "$audit_file"
+          else
+            status=$?
+            cat "$audit_file"
+            exit "$status"
+          fi
+
+          vulnerability_count="$(jq '[
+            .projects[]?.frameworks[]?
+            | (.topLevelPackages[]?, .transitivePackages[]?)
+            | select((.vulnerabilities? // []) | length > 0)
+          ] | length' "$audit_file")"
+
+          if (( vulnerability_count > 0 )); then
+            echo "::error::$vulnerability_count vulnerable package(s) found. See the audit JSON above."
+            exit 1
+          fi
+
+      - name: Publish
+        run: dotnet publish BlazorVision/BlazorVision.csproj --configuration Release --no-restore --output "${{ runner.temp }}/BlazorVision-publish"
