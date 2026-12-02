@@ -35,7 +35,31 @@ jobs:
         run: dotnet test BlazorVision.sln --configuration Release --no-build --no-restore
 
       - name: Audit packages for known vulnerabilities
-        run: dotnet package list --project BlazorVision.sln --vulnerable --include-transitive --no-restore
+        shell: bash
+        run: |
+          set -euo pipefail
+          audit_file="$(mktemp)"
+          trap 'rm -f "$audit_file"' EXIT
+
+          jq --version
+          if dotnet package list --project BlazorVision.sln --vulnerable --include-transitive --no-restore --format json --output-version 1 > "$audit_file"; then
+            jq . "$audit_file"
+          else
+            status=$?
+            cat "$audit_file"
+            exit "$status"
+          fi
+
+          vulnerability_count="$(jq '[
+            .projects[]?.frameworks[]?
+            | (.topLevelPackages[]?, .transitivePackages[]?)
+            | select((.vulnerabilities? // []) | length > 0)
+          ] | length' "$audit_file")"
+
+          if (( vulnerability_count > 0 )); then
+            echo "::error::$vulnerability_count vulnerable package(s) found. See the audit JSON above."
+            exit 1
+          fi
 
       - name: Publish
         run: dotnet publish BlazorVision/BlazorVision.csproj --configuration Release --no-restore --output "${{ runner.temp }}/BlazorVision-publish"
