@@ -123,3 +123,33 @@ app {
         display: block;
     }
 }
+
+.image-preview {
+    max-width: min(400px, 100%);
+    height: auto;
+}
+
+.prediction-status {
+    margin-top: 1rem;
+}
+
+.prediction-rankings {
+    margin-top: 1.5rem;
+}
+
+.prediction-result {
+    padding: 1rem;
+    margin-bottom: 0.75rem;
+    border: 1px solid #6c757d;
+    border-radius: 0.25rem;
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+.prediction-result.prediction-winner {
+    border: 2px solid #28a745;
+    background-color: rgba(40, 167, 69, 0.18);
+}
+
+.prediction-result .progress {
+    height: 1.25rem;
+}

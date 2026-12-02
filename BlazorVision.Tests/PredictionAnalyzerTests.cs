@@ -29,6 +29,7 @@ public sealed class PredictionAnalyzerTests
         var analysis = PredictionAnalyzer.Analyze(response);
 
         Assert.AreEqual(ImageState.Done, analysis.State);
+        Assert.AreEqual(PredictionResponseStatus.Valid, analysis.ResponseStatus);
         CollectionAssert.AreEqual(
             new[] { "highest", "last", "first" },
             analysis.Predictions.Select(prediction => prediction.tagId).ToArray());
@@ -94,6 +95,7 @@ public sealed class PredictionAnalyzerTests
         var analysis = PredictionAnalyzer.Analyze(response);
 
         Assert.AreEqual(ImageState.Failure, analysis.State);
+        Assert.AreEqual(PredictionResponseStatus.Valid, analysis.ResponseStatus);
         CollectionAssert.AreEqual(
             new[] { "threshold", "below" },
             analysis.Predictions.Select(prediction => prediction.tagId).ToArray());
@@ -129,6 +131,7 @@ public sealed class PredictionAnalyzerTests
         var analysis = PredictionAnalyzer.Analyze(response);
 
         Assert.AreEqual(ImageState.Failure, analysis.State);
+        Assert.AreEqual(PredictionResponseStatus.NoPredictions, analysis.ResponseStatus);
         Assert.IsEmpty(analysis.Predictions);
         Assert.IsNull(analysis.MostLikelyPrediction);
     }
@@ -141,6 +144,18 @@ public sealed class PredictionAnalyzerTests
         var analysis = PredictionAnalyzer.Analyze(response);
 
         Assert.AreEqual(ImageState.Failure, analysis.State);
+        Assert.AreEqual(PredictionResponseStatus.NoPredictions, analysis.ResponseStatus);
+        Assert.IsEmpty(analysis.Predictions);
+        Assert.IsNull(analysis.MostLikelyPrediction);
+    }
+
+    [TestMethod]
+    public void Analyze_ReturnsFailureForEmptyResponseBody()
+    {
+        var analysis = PredictionAnalyzer.Analyze(string.Empty);
+
+        Assert.AreEqual(ImageState.Failure, analysis.State);
+        Assert.AreEqual(PredictionResponseStatus.Malformed, analysis.ResponseStatus);
         Assert.IsEmpty(analysis.Predictions);
         Assert.IsNull(analysis.MostLikelyPrediction);
     }
@@ -153,6 +168,7 @@ public sealed class PredictionAnalyzerTests
         var analysis = PredictionAnalyzer.Analyze(response);
 
         Assert.AreEqual(ImageState.Failure, analysis.State);
+        Assert.AreEqual(PredictionResponseStatus.Malformed, analysis.ResponseStatus);
         Assert.IsEmpty(analysis.Predictions);
         Assert.IsNull(analysis.MostLikelyPrediction);
     }
