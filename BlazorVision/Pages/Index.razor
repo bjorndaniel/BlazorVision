@@ -1,6 +1,6 @@
 ﻿@page "/"
 @using System.Globalization
-@implements IDisposable
+@implements IAsyncDisposable
 @inject HttpClient HttpClient
 @inject IJSRuntime JSRuntime
 
@@ -110,6 +110,7 @@
 
 @code
 {
+    private readonly string operationOwner = Guid.NewGuid().ToString("N");
     private ElementReference fileInput;
     private ImageAnalysisSession Session { get; set; } = default!;
 
@@ -132,6 +133,7 @@
             var result = await JSRuntime.InvokeAsync<ImageReadResult>(
                 "blazorVision.readImage",
                 fileInput,
+                operationOwner,
                 selectionId);
 
             if (result is null ||
@@ -160,9 +162,28 @@
         }
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
-        Session.Dispose();
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("blazorVision.cancelImageRead", operationOwner);
+        }
+        catch (JSException)
+        {
+            // The browser runtime may already be disconnected while the component is disposing.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The JS runtime may have been disposed first during application shutdown.
+        }
+        catch (InvalidOperationException)
+        {
+            // Interop is unavailable if disposal races renderer shutdown.
+        }
+        finally
+        {
+            Session?.Dispose();
+        }
     }
 
     private static float NormalizeProbability(float probability) => Math.Clamp(probability, 0F, 1F);

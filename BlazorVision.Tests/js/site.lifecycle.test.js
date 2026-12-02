@@ -1,0 +1,214 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { createImageLifecycle } = require(path.join(
+    __dirname,
+    "../../BlazorVision/wwwroot/js/site.js"));
+
+function createEnvironment() {
+    let nextTimerId = 1;
+    const timers = new Map();
+
+    class FakeFileReader {
+        constructor() {
+            this.readyState = 0;
+            this.result = null;
+            this.onload = null;
+            this.onerror = null;
+            this.onabort = null;
+            this.abortCount = 0;
+            this.hadAbortHandlerWhenAborted = null;
+            FakeFileReader.instances.push(this);
+        }
+
+        readAsDataURL(file) {
+            this.file = file;
+            this.readyState = 1;
+        }
+
+        succeed(dataUrl) {
+            this.result = dataUrl;
+            this.readyState = 2;
+            const handler = this.onload;
+            if (handler !== null) {
+                handler();
+            }
+        }
+
+        abort() {
+            this.abortCount++;
+            this.hadAbortHandlerWhenAborted = this.onabort !== null;
+            this.readyState = 2;
+            const handler = this.onabort;
+            if (handler !== null) {
+                handler();
+            }
+        }
+    }
+    FakeFileReader.instances = [];
+
+    class FakeImage {
+        constructor() {
+            this.onload = null;
+            this.onerror = null;
+            this.assignedSources = [];
+            this._src = "";
+            FakeImage.instances.push(this);
+        }
+
+        set src(value) {
+            this._src = value;
+            this.assignedSources.push(value);
+        }
+
+        get src() {
+            return this._src;
+        }
+    }
+    FakeImage.instances = [];
+
+    return {
+        FileReader: FakeFileReader,
+        Image: FakeImage,
+        setTimeout(callback, milliseconds) {
+            const id = nextTimerId++;
+            timers.set(id, {
+                callback,
+                milliseconds,
+                clearCount: 0
+            });
+            return id;
+        },
+        clearTimeout(id) {
+            const timer = timers.get(id);
+            if (timer !== undefined) {
+                timer.clearCount++;
+            }
+        },
+        timers,
+        readers: FakeFileReader.instances,
+        images: FakeImage.instances,
+        fireTimer(id) {
+            const timer = timers.get(id);
+            assert.ok(timer, `timer ${id} should exist`);
+            timer.callback();
+        }
+    };
+}
+
+const validInput = {
+    files: [{ size: 10, type: "image/png" }]
+};
+
+async function pendingProbeIsImmediatelyCleanedWhenSuperseded() {
+    const environment = createEnvironment();
+    const lifecycle = createImageLifecycle(environment);
+    const oldPromise = lifecycle.readImage(validInput, "component", 1);
+    const oldReader = environment.readers[0];
+    const oldTimer = environment.timers.get(1);
+
+    oldReader.succeed("data:image/png;base64,AQ==");
+    const oldProbe = environment.images[0];
+    assert.equal(typeof oldProbe.onload, "function");
+    assert.equal(typeof oldProbe.onerror, "function");
+
+    const newPromise = lifecycle.readImage(validInput, "component", 2);
+
+    assert.equal(oldProbe.onload, null);
+    assert.equal(oldProbe.onerror, null);
+    assert.equal(oldProbe.src, "");
+    assert.equal(oldTimer.clearCount, 1);
+    assert.deepEqual(await oldPromise, {
+        selectionId: 1,
+        succeeded: false,
+        dataUrl: null
+    });
+
+    assert.equal(lifecycle.cancelImageRead("component", 2), true);
+    assert.equal(environment.readers[1].abortCount, 1);
+    assert.deepEqual(await newPromise, {
+        selectionId: 2,
+        succeeded: false,
+        dataUrl: null
+    });
+}
+
+async function invalidSelectionStillSupersedesLoadingReader() {
+    const environment = createEnvironment();
+    const lifecycle = createImageLifecycle(environment);
+    const oldPromise = lifecycle.readImage(validInput, "component", 10);
+    const oldReader = environment.readers[0];
+
+    const invalidResult = await lifecycle.readImage({ files: [] }, "component", 11);
+
+    assert.equal(oldReader.abortCount, 1);
+    assert.equal(oldReader.onload, null);
+    assert.equal(oldReader.onerror, null);
+    assert.equal(oldReader.onabort, null);
+    assert.equal(oldReader.hadAbortHandlerWhenAborted, false);
+    assert.equal(environment.timers.get(1).clearCount, 1);
+    assert.equal(environment.readers.length, 1);
+    assert.deepEqual(await oldPromise, {
+        selectionId: 10,
+        succeeded: false,
+        dataUrl: null
+    });
+    assert.deepEqual(invalidResult, {
+        selectionId: 11,
+        succeeded: false,
+        dataUrl: null
+    });
+}
+
+async function timeoutCleanupOrdersAbortAndIsIdempotent() {
+    const environment = createEnvironment();
+    const lifecycle = createImageLifecycle(environment);
+    const promise = lifecycle.readImage(validInput, "component", 20);
+    const reader = environment.readers[0];
+
+    environment.fireTimer(1);
+    environment.fireTimer(1);
+
+    assert.equal(reader.abortCount, 1);
+    assert.equal(reader.hadAbortHandlerWhenAborted, false);
+    assert.equal(environment.timers.get(1).clearCount, 1);
+    assert.equal(lifecycle.cancelImageRead("component", 20), false);
+    assert.deepEqual(await promise, {
+        selectionId: 20,
+        succeeded: false,
+        dataUrl: null
+    });
+}
+
+async function explicitDisposalCancellationCleansOutstandingOperation() {
+    const environment = createEnvironment();
+    const lifecycle = createImageLifecycle(environment);
+    const promise = lifecycle.readImage(validInput, "component", 30);
+    const reader = environment.readers[0];
+
+    assert.equal(lifecycle.cancelImageRead("component", 30), true);
+    assert.equal(lifecycle.cancelImageRead("component", 30), false);
+
+    assert.equal(reader.abortCount, 1);
+    assert.equal(reader.onload, null);
+    assert.equal(reader.onerror, null);
+    assert.equal(reader.onabort, null);
+    assert.equal(environment.timers.get(1).clearCount, 1);
+    assert.deepEqual(await promise, {
+        selectionId: 30,
+        succeeded: false,
+        dataUrl: null
+    });
+}
+
+(async function run() {
+    await pendingProbeIsImmediatelyCleanedWhenSuperseded();
+    await invalidSelectionStillSupersedesLoadingReader();
+    await timeoutCleanupOrdersAbortAndIsIdempotent();
+    await explicitDisposalCancellationCleansOutstandingOperation();
+    console.log("site lifecycle harness: 4 tests passed");
+})().catch(function (error) {
+    console.error(error);
+    process.exitCode = 1;
+});

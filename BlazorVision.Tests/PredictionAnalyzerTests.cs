@@ -198,6 +198,76 @@ public sealed class PredictionAnalyzerTests
     }
 
     [TestMethod]
+    [DataRow("1.00000001")]
+    [DataRow("-1e-50")]
+    public void Analyze_RejectsValuesThatWouldRoundIntoFloatRange(string probability)
+    {
+        var response = $$"""
+            { "predictions": [{ "probability": {{probability}}, "tagName": "Car" }] }
+            """;
+
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        AssertMalformed(analysis);
+    }
+
+    [TestMethod]
+    [DataRow("0.75000000000000000000000000000000000000000000000001", ImageState.Done)]
+    [DataRow("0.74999999999999999999999999999999999999999999999999", ImageState.Failure)]
+    public void Analyze_ClassifiesThresholdAdjacentRawValuesExactly(
+        string probability,
+        ImageState expectedState)
+    {
+        var response = $$"""
+            { "predictions": [{ "probability": {{probability}}, "tagName": "Train" }] }
+            """;
+
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        Assert.AreEqual(PredictionResponseStatus.Valid, analysis.ResponseStatus);
+        Assert.AreEqual(expectedState, analysis.State);
+        Assert.AreEqual(0.75F, analysis.MostLikelyPrediction!.probability);
+    }
+
+    [TestMethod]
+    [DataRow("7.51e-1", ImageState.Done)]
+    [DataRow("75e-2", ImageState.Failure)]
+    [DataRow("0e+100", ImageState.Failure)]
+    [DataRow("1E+0", ImageState.Done)]
+    public void Analyze_AcceptsCommonExponentForms(string probability, ImageState expectedState)
+    {
+        var response = $$"""
+            { "predictions": [{ "probability": {{probability}}, "tagName": "Airplane" }] }
+            """;
+
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        Assert.AreEqual(PredictionResponseStatus.Valid, analysis.ResponseStatus);
+        Assert.AreEqual(expectedState, analysis.State);
+        Assert.HasCount(1, analysis.Predictions);
+    }
+
+    [TestMethod]
+    public void Analyze_OrdersValuesUsingRawPrecisionBeforeFloatConversion()
+    {
+        const string response = """
+            {
+              "predictions": [
+                { "probability": 0.75000000000000000000000000000000000000000000000001, "tagId": "above", "tagName": "Train" },
+                { "probability": 0.74999999999999999999999999999999999999999999999999, "tagId": "below", "tagName": "Car" }
+              ]
+            }
+            """;
+
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        Assert.AreEqual(ImageState.Done, analysis.State);
+        CollectionAssert.AreEqual(
+            new[] { "above", "below" },
+            analysis.Predictions.Select(prediction => prediction.tagId).ToArray());
+    }
+
+    [TestMethod]
     public void Analyze_RejectsNonJsonNaNProbability()
     {
         const string response = """

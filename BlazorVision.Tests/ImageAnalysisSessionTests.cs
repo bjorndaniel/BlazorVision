@@ -43,6 +43,79 @@ public sealed class ImageAnalysisSessionTests
     }
 
     [TestMethod]
+    public async Task AnalyzeAsync_CurrentCancellationEndsInServiceFailure()
+    {
+        using var session = CreateSession((_, _) =>
+            throw new OperationCanceledException("Sensitive cancellation detail"));
+        var selectionId = session.BeginSelection();
+
+        await session.AnalyzeAsync(selectionId, FirstImage);
+
+        Assert.AreEqual(ImageState.Failure, session.State);
+        Assert.AreEqual(ImageAnalysisSession.ServiceUnavailableMessage, session.ErrorMessage);
+        Assert.DoesNotContain("Sensitive", session.ErrorMessage!);
+    }
+
+    [TestMethod]
+    public async Task AnalyzeAsync_UnexpectedExceptionEndsInSafeFailure()
+    {
+        using var session = CreateSession((_, _) =>
+            throw new InvalidOperationException("Sensitive implementation detail"));
+        var selectionId = session.BeginSelection();
+
+        await session.AnalyzeAsync(selectionId, FirstImage);
+
+        Assert.AreEqual(ImageState.Failure, session.State);
+        Assert.AreEqual(ImageAnalysisSession.UnexpectedErrorMessage, session.ErrorMessage);
+        Assert.DoesNotContain("Sensitive", session.ErrorMessage!);
+    }
+
+    [TestMethod]
+    [DataRow("{ \"predictions\": [] }", ImageAnalysisSession.EmptyResponseMessage)]
+    [DataRow("{ \"predictions\": [", ImageAnalysisSession.MalformedResponseMessage)]
+    public async Task AnalyzeAsync_MapsInvalidSuccessfulResponseToSafeFailure(
+        string responseBody,
+        string expectedMessage)
+    {
+        using var session = CreateSession((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(responseBody, Encoding.UTF8, "application/json")
+        }));
+        var selectionId = session.BeginSelection();
+
+        await session.AnalyzeAsync(selectionId, FirstImage);
+
+        Assert.AreEqual(ImageState.Failure, session.State);
+        Assert.AreEqual(expectedMessage, session.ErrorMessage);
+        Assert.IsEmpty(session.Analysis.Predictions);
+        Assert.AreEqual(FirstImage, session.PreviewImage);
+    }
+
+    [TestMethod]
+    public async Task Dispose_CancelsOutstandingRequestAndPreventsCompletionFromApplying()
+    {
+        var requestStarted = new TaskCompletionSource<CancellationToken>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = CreateSession(async (_, cancellationToken) =>
+        {
+            requestStarted.SetResult(cancellationToken);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return ValidResponse("Airplane");
+        });
+        var selectionId = session.BeginSelection();
+        var analysisTask = session.AnalyzeAsync(selectionId, FirstImage);
+        var requestToken = await requestStarted.Task;
+
+        session.Dispose();
+        await analysisTask;
+
+        Assert.IsTrue(requestToken.IsCancellationRequested);
+        Assert.AreEqual(ImageState.Analyzing, session.State);
+        Assert.IsNull(session.ErrorMessage);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => session.BeginSelection());
+    }
+
+    [TestMethod]
     public async Task AnalyzeAsync_AddsPredictionKeyOnlyToItsRequest()
     {
         string? observedKey = null;
@@ -66,7 +139,7 @@ public sealed class ImageAnalysisSessionTests
     }
 
     [TestMethod]
-    public async Task AnalyzeAsync_StaleRequestCannotOverwriteNewerSelection()
+    public async Task AnalyzeAsync_StaleSuccessfulRequestCannotOverwriteNewerSelection()
     {
         var firstResponse = new TaskCompletionSource<HttpResponseMessage>(
             TaskCreationOptions.RunContinuationsAsynchronously);
@@ -95,7 +168,7 @@ public sealed class ImageAnalysisSessionTests
         secondResponse.SetResult(ValidResponse("Train"));
         await secondAnalysis;
 
-        firstResponse.SetResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
+        firstResponse.SetResult(ValidResponse("Airplane"));
         await firstAnalysis;
 
         Assert.AreEqual(SecondImage, session.PreviewImage);
