@@ -1,0 +1,303 @@
+using System.Net.Http.Headers;
+
+namespace BlazorVision;
+
+public sealed class ImageAnalysisSession : IDisposable
+{
+    public const string InvalidImageMessage = "We couldn't read the selected image. Please choose another image and try again.";
+    public const string ServiceUnavailableMessage = "We couldn't reach the prediction service. Check your connection and try again.";
+    public const string RequestFailedMessage = "The prediction service couldn't analyze this image. Please try again later.";
+    public const string MalformedResponseMessage = "We couldn't read the prediction results. Please try again with another image.";
+    public const string EmptyResponseMessage = "The prediction service returned no matches for this image. Please try another image.";
+    public const string UnexpectedErrorMessage = "We couldn't analyze this image. Please try again.";
+
+    private readonly object gate = new();
+    private readonly HttpClient httpClient;
+    private readonly string predictionUrl;
+    private readonly string predictionKey;
+    private readonly string contentType;
+    private long currentSelectionId;
+    private CancellationTokenSource? requestCancellation;
+    private bool disposed;
+    private string? previewImage;
+    private PredictionAnalysis analysis;
+    private ImageState state;
+    private string? errorMessage;
+
+    public ImageAnalysisSession(
+        HttpClient httpClient,
+        string predictionUrl,
+        string predictionKey,
+        string contentType)
+    {
+        this.httpClient = httpClient;
+        this.predictionUrl = predictionUrl;
+        this.predictionKey = predictionKey;
+        this.contentType = contentType;
+    }
+
+    public string? PreviewImage
+    {
+        get
+        {
+            lock (gate)
+            {
+                return previewImage;
+            }
+        }
+    }
+
+    public PredictionAnalysis Analysis
+    {
+        get
+        {
+            lock (gate)
+            {
+                return analysis;
+            }
+        }
+    }
+
+    public ImageState State
+    {
+        get
+        {
+            lock (gate)
+            {
+                return state;
+            }
+        }
+    }
+
+    public string? ErrorMessage
+    {
+        get
+        {
+            lock (gate)
+            {
+                return errorMessage;
+            }
+        }
+    }
+
+    public long BeginSelection()
+    {
+        CancellationTokenSource? previousCancellation;
+        long selectionId;
+
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+
+            selectionId = ++currentSelectionId;
+            previousCancellation = requestCancellation;
+            requestCancellation = null;
+            analysis = default;
+            errorMessage = null;
+            state = ImageState.Loading;
+        }
+
+        Cancel(previousCancellation);
+        return selectionId;
+    }
+
+    public bool IsCurrentSelection(long selectionId)
+    {
+        lock (gate)
+        {
+            return !disposed && selectionId == currentSelectionId;
+        }
+    }
+
+    public bool FailSelection(long selectionId, string message = InvalidImageMessage)
+    {
+        lock (gate)
+        {
+            if (disposed || selectionId != currentSelectionId)
+            {
+                return false;
+            }
+
+            SetFailure(message);
+            return true;
+        }
+    }
+
+    public async Task AnalyzeAsync(long selectionId, string imageDataUrl)
+    {
+        byte[] imageBytes;
+
+        try
+        {
+            imageBytes = DecodeImageDataUrl(imageDataUrl);
+        }
+        catch (FormatException)
+        {
+            FailSelection(selectionId, InvalidImageMessage);
+            return;
+        }
+
+        CancellationTokenSource cancellation;
+        lock (gate)
+        {
+            if (disposed || selectionId != currentSelectionId)
+            {
+                return;
+            }
+
+            previewImage = imageDataUrl;
+            analysis = default;
+            errorMessage = null;
+            state = ImageState.Analyzing;
+            cancellation = new CancellationTokenSource();
+            requestCancellation = cancellation;
+        }
+
+        var cancellationToken = cancellation.Token;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, predictionUrl);
+            request.Headers.Add("Prediction-Key", predictionKey);
+            request.Content = new ByteArrayContent(imageBytes);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+
+            using var response = await httpClient.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                FailSelection(selectionId, RequestFailedMessage);
+                return;
+            }
+
+            var result = await response.Content.ReadAsStringAsync(cancellationToken);
+            ApplyAnalysis(selectionId, PredictionAnalyzer.Analyze(result));
+        }
+        catch (HttpRequestException)
+        {
+            FailSelection(selectionId, ServiceUnavailableMessage);
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsCurrentSelection(selectionId))
+            {
+                FailSelection(selectionId, ServiceUnavailableMessage);
+            }
+        }
+        catch (Exception)
+        {
+            FailSelection(selectionId, UnexpectedErrorMessage);
+        }
+        finally
+        {
+            lock (gate)
+            {
+                if (!disposed &&
+                    selectionId == currentSelectionId &&
+                    state == ImageState.Analyzing)
+                {
+                    SetFailure(UnexpectedErrorMessage);
+                }
+
+                if (ReferenceEquals(requestCancellation, cancellation))
+                {
+                    requestCancellation = null;
+                }
+            }
+
+            cancellation.Dispose();
+        }
+    }
+
+    public void Dispose()
+    {
+        CancellationTokenSource? cancellation;
+
+        lock (gate)
+        {
+            if (disposed)
+            {
+                return;
+            }
+
+            disposed = true;
+            currentSelectionId++;
+            cancellation = requestCancellation;
+            requestCancellation = null;
+        }
+
+        Cancel(cancellation);
+    }
+
+    private static byte[] DecodeImageDataUrl(string imageDataUrl)
+    {
+        if (string.IsNullOrWhiteSpace(imageDataUrl) ||
+            !imageDataUrl.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new FormatException();
+        }
+
+        var separatorIndex = imageDataUrl.IndexOf(',', StringComparison.Ordinal);
+        if (separatorIndex < 0 ||
+            separatorIndex == imageDataUrl.Length - 1 ||
+            !imageDataUrl[..separatorIndex].EndsWith(";base64", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new FormatException();
+        }
+
+        var bytes = Convert.FromBase64String(imageDataUrl[(separatorIndex + 1)..]);
+        if (bytes.Length == 0)
+        {
+            throw new FormatException();
+        }
+
+        return bytes;
+    }
+
+    private void ApplyAnalysis(long selectionId, PredictionAnalysis newAnalysis)
+    {
+        lock (gate)
+        {
+            if (disposed || selectionId != currentSelectionId)
+            {
+                return;
+            }
+
+            analysis = newAnalysis;
+            state = newAnalysis.State;
+            errorMessage = newAnalysis.ResponseStatus switch
+            {
+                PredictionResponseStatus.Valid => null,
+                PredictionResponseStatus.NoPredictions => EmptyResponseMessage,
+                PredictionResponseStatus.Malformed => MalformedResponseMessage,
+                _ => UnexpectedErrorMessage
+            };
+        }
+    }
+
+    private void SetFailure(string message)
+    {
+        analysis = default;
+        errorMessage = message;
+        state = ImageState.Failure;
+    }
+
+    private static void Cancel(CancellationTokenSource? cancellation)
+    {
+        if (cancellation is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cancellation.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The request completion owns disposal and may have won the race.
+        }
+    }
+}

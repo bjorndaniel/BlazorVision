@@ -172,4 +172,65 @@ public sealed class PredictionAnalyzerTests
         Assert.IsEmpty(analysis.Predictions);
         Assert.IsNull(analysis.MostLikelyPrediction);
     }
+
+    [TestMethod]
+    [DataRow("{ \"predictions\": [{ \"probability\": 0.8, \"tagName\": null }] }")]
+    [DataRow("{ \"predictions\": [{ \"probability\": 0.8, \"tagName\": \"\" }] }")]
+    [DataRow("{ \"predictions\": [{ \"probability\": 0.8, \"tagName\": \"   \" }] }")]
+    public void Analyze_RejectsNullOrBlankTagNames(string response)
+    {
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        AssertMalformed(analysis);
+    }
+
+    [TestMethod]
+    [DataRow("{ \"predictions\": [{ \"probability\": -0.01, \"tagName\": \"Car\" }] }")]
+    [DataRow("{ \"predictions\": [{ \"probability\": 1.01, \"tagName\": \"Car\" }] }")]
+    [DataRow("{ \"predictions\": [{ \"probability\": 1e100, \"tagName\": \"Car\" }] }")]
+    [DataRow("{ \"predictions\": [{ \"tagName\": \"Car\" }] }")]
+    [DataRow("{ \"predictions\": [{ \"probability\": null, \"tagName\": \"Car\" }] }")]
+    public void Analyze_RejectsMissingOrOutOfRangeProbabilities(string response)
+    {
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        AssertMalformed(analysis);
+    }
+
+    [TestMethod]
+    public void Analyze_RejectsNonJsonNaNProbability()
+    {
+        const string response = """
+            { "predictions": [{ "probability": NaN, "tagName": "Car" }] }
+            """;
+
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        AssertMalformed(analysis);
+    }
+
+    [TestMethod]
+    public void Analyze_RejectsWholeResponseWhenAnyNonNullEntryIsInvalid()
+    {
+        const string response = """
+            {
+              "predictions": [
+                { "probability": 0.95, "tagId": "valid", "tagName": "Airplane" },
+                { "probability": 2, "tagId": "invalid", "tagName": "Car" }
+              ]
+            }
+            """;
+
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        AssertMalformed(analysis);
+    }
+
+    private static void AssertMalformed(PredictionAnalysis analysis)
+    {
+        Assert.AreEqual(ImageState.Failure, analysis.State);
+        Assert.AreEqual(PredictionResponseStatus.Malformed, analysis.ResponseStatus);
+        Assert.IsEmpty(analysis.Predictions);
+        Assert.IsNull(analysis.MostLikelyPrediction);
+    }
 }

@@ -1,6 +1,7 @@
 ﻿@page "/"
 @using System.Globalization
-@inject HttpClient _httpClient
+@implements IDisposable
+@inject HttpClient HttpClient
 @inject IJSRuntime JSRuntime
 
 <div class="row">
@@ -13,19 +14,21 @@
 <div class="row justify-content-center">
     <div class="col text-center">
         <label class="d-block" for="fileInput">Upload an image to get a prediction</label>
-        <input id="fileInput" type="file" @onchange="ImageSelected">
+        <input id="fileInput" type="file" accept="image/*" @ref="fileInput" @onchange="ImageSelected">
     </div>
 </div>
 <br />
 <div class="row justify-content-center">
     <div class="col text-center">
-        <img id="imgPreview" class="image-preview" alt="Preview of the selected image" @onload="FileAdded" />
-        <input id="hfImage" type="hidden" @bind="Image" />
+        @if (!string.IsNullOrEmpty(Session.PreviewImage))
+        {
+            <img id="imgPreview" class="image-preview" src="@Session.PreviewImage" alt="Preview of the selected image" />
+        }
     </div>
 </div>
 <div class="row justify-content-center">
     <div class="col-md-8 text-center prediction-status">
-        @switch (State)
+        @switch (Session.State)
         {
             case ImageState.Loading:
                 <div role="status" aria-live="polite">
@@ -38,7 +41,7 @@
                 </div>
                 break;
             case ImageState.Done:
-                if (Analysis.MostLikelyPrediction is { } winner)
+                if (Session.Analysis.MostLikelyPrediction is { } winner)
                 {
                     <div class="alert alert-success" role="status" aria-live="polite">
                         <h3 class="mb-0">Confident match: @winner.tagName (@FormatPercentage(winner.probability))</h3>
@@ -46,13 +49,13 @@
                 }
                 break;
             case ImageState.Failure:
-                if (!string.IsNullOrEmpty(ErrorMessage))
+                if (!string.IsNullOrEmpty(Session.ErrorMessage))
                 {
                     <div class="alert alert-danger" role="alert" aria-live="assertive">
-                        <h3 class="mb-0">@ErrorMessage</h3>
+                        <h3 class="mb-0">@Session.ErrorMessage</h3>
                     </div>
                 }
-                else if (Analysis.MostLikelyPrediction is { } mostLikely)
+                else if (Session.Analysis.MostLikelyPrediction is { } mostLikely)
                 {
                     <div class="alert alert-secondary" role="status" aria-live="polite">
                         <h3 class="mb-0">No confident match. Most likely: @mostLikely.tagName (@FormatPercentage(mostLikely.probability)).</h3>
@@ -61,29 +64,29 @@
                 break;
         }
 
-        @if ((State == ImageState.Done || State == ImageState.Failure) &&
-             string.IsNullOrEmpty(ErrorMessage) &&
-             Analysis.Predictions.Count > 0)
+        @if ((Session.State == ImageState.Done || Session.State == ImageState.Failure) &&
+             string.IsNullOrEmpty(Session.ErrorMessage) &&
+             Session.Analysis.Predictions.Count > 0)
         {
             <section class="prediction-rankings text-left" aria-labelledby="prediction-rankings-heading">
                 <h4 id="prediction-rankings-heading" class="text-center">Ranked predictions</h4>
                 <ol class="list-unstyled mb-0">
-                    @for (var index = 0; index < Analysis.Predictions.Count; index++)
+                    @for (var index = 0; index < Session.Analysis.Predictions.Count; index++)
                     {
-                        var prediction = Analysis.Predictions[index];
-                        var isWinner = State == ImageState.Done && index == 0;
+                        var prediction = Session.Analysis.Predictions[index];
+                        var isWinner = Session.State == ImageState.Done && index == 0;
                         var labelId = $"prediction-label-{index}";
 
                         <li class="prediction-result @(isWinner ? "prediction-winner" : string.Empty)">
                             <div class="d-flex justify-content-between align-items-center mb-1">
-                                <span id="@labelId">
+                                <span id="@labelId" class="prediction-label">
                                     <strong>@(index + 1). @prediction.tagName</strong>
                                     @if (isWinner)
                                     {
                                         <span class="badge badge-success ml-2">Confident match</span>
                                     }
                                 </span>
-                                <span>@FormatPercentage(prediction.probability)</span>
+                                <span class="prediction-percentage">@FormatPercentage(prediction.probability)</span>
                             </div>
                             <div class="progress">
                                 <div class="progress-bar @(isWinner ? "bg-success" : "bg-secondary")"
@@ -105,120 +108,61 @@
     </div>
 </div>
 
-@functions
+@code
 {
-    private const string InvalidImageMessage = "We couldn't read the selected image. Please choose another image and try again.";
-    private const string ServiceUnavailableMessage = "We couldn't reach the prediction service. Check your connection and try again.";
-    private const string RequestFailedMessage = "The prediction service couldn't analyze this image. Please try again later.";
-    private const string MalformedResponseMessage = "We couldn't read the prediction results. Please try again with another image.";
-    private const string EmptyResponseMessage = "The prediction service returned no matches for this image. Please try another image.";
-    private const string UnexpectedErrorMessage = "We couldn't analyze this image. Please try again.";
+    private ElementReference fileInput;
+    private ImageAnalysisSession Session { get; set; } = default!;
 
-    private string? Image { get; set; }
-    private PredictionAnalysis Analysis { get; set; }
-    private ImageState State { get; set; }
-    private string? ErrorMessage { get; set; }
-
-    protected override async Task OnAfterRenderAsync(bool firstRender)
+    protected override void OnInitialized()
     {
-        if (!firstRender)
-        {
-            return;
-        }
-
-        var dotNetObjRef = DotNetObjectReference.Create(this);
-        await JSRuntime.InvokeVoidAsync("registerDotnet", dotNetObjRef);
+        Session = new ImageAnalysisSession(
+            HttpClient,
+            Configuration.CustomVisionUrl,
+            Configuration.PredictionKey,
+            Configuration.ContentType);
     }
 
-    private void ImageSelected(ChangeEventArgs _)
+    private async Task ImageSelected(ChangeEventArgs _)
     {
-        State = ImageState.Loading;
-        Analysis = default;
-        ErrorMessage = null;
-    }
-
-    protected async Task FileAdded()
-    {
-        var image = Image;
-        if (string.IsNullOrEmpty(image))
-        {
-            return;
-        }
-
-        State = ImageState.Analyzing;
-        Analysis = default;
-        ErrorMessage = null;
+        var selectionId = Session.BeginSelection();
         StateHasChanged();
 
         try
         {
-            var separatorIndex = image.IndexOf(',', StringComparison.Ordinal);
-            if (separatorIndex < 0 || separatorIndex == image.Length - 1)
-            {
-                throw new FormatException();
-            }
+            var result = await JSRuntime.InvokeAsync<ImageReadResult>(
+                "blazorVision.readImage",
+                fileInput,
+                selectionId);
 
-            var imageBytes = Convert.FromBase64String(image[(separatorIndex + 1)..]);
-            using var request = new HttpRequestMessage(HttpMethod.Post, Configuration.CustomVisionUrl);
-            request.Headers.Add("Prediction-Key", Configuration.PredictionKey);
-            request.Content = new ByteArrayContent(imageBytes);
-            request.Content.Headers.ContentType = new MediaTypeHeaderValue(Configuration.ContentType);
-
-            using var response = await _httpClient.SendAsync(request);
-            if (!response.IsSuccessStatusCode)
+            if (result is null ||
+                result.SelectionId != selectionId ||
+                !result.Succeeded ||
+                string.IsNullOrEmpty(result.DataUrl))
             {
-                SetFailure(RequestFailedMessage);
+                Session.FailSelection(selectionId);
                 return;
             }
 
-            var result = await response.Content.ReadAsStringAsync();
-            ApplyAnalysis(PredictionAnalyzer.Analyze(result));
-        }
-        catch (FormatException)
-        {
-            SetFailure(InvalidImageMessage);
-        }
-        catch (HttpRequestException)
-        {
-            SetFailure(ServiceUnavailableMessage);
-        }
-        catch (TaskCanceledException)
-        {
-            SetFailure(ServiceUnavailableMessage);
+            var analysisTask = Session.AnalyzeAsync(selectionId, result.DataUrl);
+            StateHasChanged();
+            await analysisTask;
         }
         catch (Exception)
         {
-            SetFailure(UnexpectedErrorMessage);
+            Session.FailSelection(selectionId);
         }
         finally
         {
-            if (State == ImageState.Analyzing)
+            if (Session.IsCurrentSelection(selectionId) && Session.State == ImageState.Loading)
             {
-                SetFailure(UnexpectedErrorMessage);
+                Session.FailSelection(selectionId);
             }
-
-            StateHasChanged();
         }
     }
 
-    private void ApplyAnalysis(PredictionAnalysis analysis)
+    public void Dispose()
     {
-        Analysis = analysis;
-        State = analysis.State;
-        ErrorMessage = analysis.ResponseStatus switch
-        {
-            PredictionResponseStatus.Valid => null,
-            PredictionResponseStatus.NoPredictions => EmptyResponseMessage,
-            PredictionResponseStatus.Malformed => MalformedResponseMessage,
-            _ => UnexpectedErrorMessage
-        };
-    }
-
-    private void SetFailure(string message)
-    {
-        Analysis = default;
-        ErrorMessage = message;
-        State = ImageState.Failure;
+        Session.Dispose();
     }
 
     private static float NormalizeProbability(float probability) => Math.Clamp(probability, 0F, 1F);
@@ -231,4 +175,11 @@
 
     private static string FormatProgressStyle(float probability) =>
         $"width: {FormatProgressValue(probability)}%;";
+
+    private sealed class ImageReadResult
+    {
+        public long SelectionId { get; set; }
+        public bool Succeeded { get; set; }
+        public string? DataUrl { get; set; }
+    }
 }

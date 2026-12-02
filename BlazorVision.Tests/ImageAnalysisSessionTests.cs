@@ -1,0 +1,165 @@
+using System.Net;
+using System.Text;
+
+namespace BlazorVision.Tests;
+
+[TestClass]
+public sealed class ImageAnalysisSessionTests
+{
+    private const string PredictionUrl = "https://example.test/predict";
+    private const string PredictionKey = "test-key";
+    private const string ContentType = "application/octet-stream";
+    private const string FirstImage = "data:image/png;base64,AQ==";
+    private const string SecondImage = "data:image/png;base64,Ag==";
+
+    [TestMethod]
+    public async Task AnalyzeAsync_UnsuccessfulStatusEndsInTerminalFailure()
+    {
+        using var session = CreateSession((_, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.BadGateway)));
+        var selectionId = session.BeginSelection();
+
+        await session.AnalyzeAsync(selectionId, FirstImage);
+
+        Assert.AreEqual(ImageState.Failure, session.State);
+        Assert.AreEqual(ImageAnalysisSession.RequestFailedMessage, session.ErrorMessage);
+        Assert.IsEmpty(session.Analysis.Predictions);
+        Assert.AreEqual(FirstImage, session.PreviewImage);
+    }
+
+    [TestMethod]
+    public async Task AnalyzeAsync_RequestExceptionEndsInTerminalFailure()
+    {
+        using var session = CreateSession((_, _) =>
+            throw new HttpRequestException("Sensitive transport detail"));
+        var selectionId = session.BeginSelection();
+
+        await session.AnalyzeAsync(selectionId, FirstImage);
+
+        Assert.AreEqual(ImageState.Failure, session.State);
+        Assert.AreEqual(ImageAnalysisSession.ServiceUnavailableMessage, session.ErrorMessage);
+        Assert.DoesNotContain("Sensitive", session.ErrorMessage!);
+        Assert.IsEmpty(session.Analysis.Predictions);
+    }
+
+    [TestMethod]
+    public async Task AnalyzeAsync_AddsPredictionKeyOnlyToItsRequest()
+    {
+        string? observedKey = null;
+        using var client = new HttpClient(new DelegateHandler((request, _) =>
+        {
+            observedKey = request.Headers.GetValues("Prediction-Key").Single();
+            return Task.FromResult(ValidResponse("Train"));
+        }));
+        using var session = new ImageAnalysisSession(
+            client,
+            PredictionUrl,
+            PredictionKey,
+            ContentType);
+        var selectionId = session.BeginSelection();
+
+        await session.AnalyzeAsync(selectionId, FirstImage);
+
+        Assert.AreEqual(PredictionKey, observedKey);
+        Assert.IsFalse(client.DefaultRequestHeaders.Contains("Prediction-Key"));
+        Assert.AreEqual(ImageState.Done, session.State);
+    }
+
+    [TestMethod]
+    public async Task AnalyzeAsync_StaleRequestCannotOverwriteNewerSelection()
+    {
+        var firstResponse = new TaskCompletionSource<HttpResponseMessage>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondResponse = new TaskCompletionSource<HttpResponseMessage>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken firstRequestToken = default;
+
+        using var session = CreateSession(async (request, cancellationToken) =>
+        {
+            var image = await request.Content!.ReadAsByteArrayAsync();
+            if (image[0] == 1)
+            {
+                firstRequestToken = cancellationToken;
+                return await firstResponse.Task;
+            }
+
+            return await secondResponse.Task;
+        });
+
+        var firstSelection = session.BeginSelection();
+        var firstAnalysis = session.AnalyzeAsync(firstSelection, FirstImage);
+
+        var secondSelection = session.BeginSelection();
+        Assert.IsTrue(firstRequestToken.IsCancellationRequested);
+        var secondAnalysis = session.AnalyzeAsync(secondSelection, SecondImage);
+        secondResponse.SetResult(ValidResponse("Train"));
+        await secondAnalysis;
+
+        firstResponse.SetResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
+        await firstAnalysis;
+
+        Assert.AreEqual(SecondImage, session.PreviewImage);
+        Assert.AreEqual(ImageState.Done, session.State);
+        Assert.IsNull(session.ErrorMessage);
+        Assert.AreEqual("Train", session.Analysis.MostLikelyPrediction?.tagName);
+    }
+
+    [TestMethod]
+    public async Task OlderDecodeCompletionCannotChangeCurrentLoadingSelection()
+    {
+        using var session = CreateSession((_, _) => Task.FromResult(ValidResponse("Car")));
+        var firstSelection = session.BeginSelection();
+        var secondSelection = session.BeginSelection();
+
+        var failureApplied = session.FailSelection(firstSelection);
+        await session.AnalyzeAsync(firstSelection, FirstImage);
+
+        Assert.IsFalse(failureApplied);
+        Assert.AreEqual(ImageState.Loading, session.State);
+        Assert.IsNull(session.ErrorMessage);
+        Assert.IsNull(session.PreviewImage);
+
+        Assert.IsTrue(session.FailSelection(secondSelection));
+        Assert.AreEqual(ImageState.Failure, session.State);
+    }
+
+    [TestMethod]
+    public async Task DecodeFailureKeepsLastSuccessfullyDecodedPreview()
+    {
+        using var session = CreateSession((_, _) => Task.FromResult(ValidResponse("Car")));
+        var firstSelection = session.BeginSelection();
+        await session.AnalyzeAsync(firstSelection, FirstImage);
+
+        var failedSelection = session.BeginSelection();
+        session.FailSelection(failedSelection);
+
+        Assert.AreEqual(ImageState.Failure, session.State);
+        Assert.AreEqual(ImageAnalysisSession.InvalidImageMessage, session.ErrorMessage);
+        Assert.AreEqual(FirstImage, session.PreviewImage);
+    }
+
+    private static ImageAnalysisSession CreateSession(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> response) =>
+        new(
+            new HttpClient(new DelegateHandler(response)),
+            PredictionUrl,
+            PredictionKey,
+            ContentType);
+
+    private static HttpResponseMessage ValidResponse(string tagName) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(
+            $$"""{ "predictions": [{ "probability": 0.9, "tagName": "{{tagName}}" }] }""",
+            Encoding.UTF8,
+            "application/json")
+    };
+
+    private sealed class DelegateHandler(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> response)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) => response(request, cancellationToken);
+    }
+}
