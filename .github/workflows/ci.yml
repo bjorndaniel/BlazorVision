@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-audit-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up .NET from global.json
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: |
+            BlazorVision/BlazorVision.csproj
+            BlazorVision.Tests/BlazorVision.Tests.csproj
+
+      - name: Restore
+        run: dotnet restore BlazorVision.sln
+
+      - name: Build
+        run: dotnet build BlazorVision.sln --configuration Release --no-restore --warnaserror
+
+      - name: Test
+        run: dotnet test BlazorVision.sln --configuration Release --no-build --no-restore
+
+      - name: Audit packages for known vulnerabilities
+        run: dotnet package list --project BlazorVision.sln --vulnerable --include-transitive --no-restore
+
+      - name: Publish
+        run: dotnet publish BlazorVision/BlazorVision.csproj --configuration Release --no-restore --output "${{ runner.temp }}/BlazorVision-publish"
