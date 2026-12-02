@@ -37,6 +37,12 @@ dotnet publish BlazorVision/BlazorVision.csproj --configuration Release --no-res
 
 The deployable static site is written to `artifacts/BlazorVision-publish/wwwroot`.
 
+## Selected-image operational limits
+
+This browser demo accepts JPEG, PNG, GIF, and BMP uploads. The encoded image file must be no larger than 4 MiB, each decoded dimension must be no larger than 8,192 pixels, and the decoded image must contain no more than 40 megapixels. Invalid or over-limit selections show the same safe invalid-image message and preserve the last valid preview.
+
+These limits bound browser memory and processing for typical Custom Vision inputs; they are not a substitute for trusted-server validation in a production architecture.
+
 ## Custom Vision configuration and security
 
 The placeholder prediction endpoint and key are currently defined in [`BlazorVision/Configuration.cs`](BlazorVision/Configuration.cs). Do not commit a real prediction key or any other secret.

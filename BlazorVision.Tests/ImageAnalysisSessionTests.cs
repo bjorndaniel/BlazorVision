@@ -233,6 +233,99 @@ public sealed class ImageAnalysisSessionTests
         Assert.AreEqual(FirstImage, session.PreviewImage);
     }
 
+    [TestMethod]
+    public async Task AnalyzeAsync_ImageAtByteLimitIsAccepted()
+    {
+        var requestCount = 0;
+        var observedImageLength = 0;
+        using var session = CreateSession(async (request, _) =>
+        {
+            requestCount++;
+            observedImageLength = (await request.Content!.ReadAsByteArrayAsync()).Length;
+            return ValidResponse("Car");
+        });
+        var imageBytes = new byte[ImageAnalysisSession.MaximumImageBytes];
+        var dataUrl = "data:image/png;base64," + Convert.ToBase64String(imageBytes);
+        var selectionId = session.BeginSelection();
+
+        await session.AnalyzeAsync(selectionId, dataUrl);
+
+        Assert.AreEqual(1, requestCount);
+        Assert.AreEqual(ImageAnalysisSession.MaximumImageBytes, observedImageLength);
+        Assert.AreEqual(ImageState.Done, session.State);
+        Assert.AreEqual(dataUrl, session.PreviewImage);
+    }
+
+    [TestMethod]
+    public async Task AnalyzeAsync_OneByteOverLimitIsRejectedBeforeRequestAndPreservesPreview()
+    {
+        var requestCount = 0;
+        using var session = CreateSession((_, _) =>
+        {
+            requestCount++;
+            return Task.FromResult(ValidResponse("Car"));
+        });
+        var firstSelection = session.BeginSelection();
+        await session.AnalyzeAsync(firstSelection, FirstImage);
+        var overLimitBytes = new byte[ImageAnalysisSession.MaximumImageBytes + 1];
+        var overLimitDataUrl = "data:image/png;base64," + Convert.ToBase64String(overLimitBytes);
+        Assert.AreEqual(
+            ImageAnalysisSession.MaximumImageBase64Characters,
+            overLimitDataUrl.Length - "data:image/png;base64,".Length,
+            "This case must pass the encoded-character bound and exercise the decoded-byte bound.");
+        var overLimitSelection = session.BeginSelection();
+
+        await session.AnalyzeAsync(overLimitSelection, overLimitDataUrl);
+
+        Assert.AreEqual(1, requestCount);
+        Assert.AreEqual(ImageState.Failure, session.State);
+        Assert.AreEqual(ImageAnalysisSession.InvalidImageMessage, session.ErrorMessage);
+        Assert.AreEqual(FirstImage, session.PreviewImage);
+        Assert.IsEmpty(session.Analysis.Predictions);
+    }
+
+    [TestMethod]
+    public async Task AnalyzeAsync_OverlongBase64IsRejectedBeforeRequest()
+    {
+        var requestCount = 0;
+        using var session = CreateSession((_, _) =>
+        {
+            requestCount++;
+            return Task.FromResult(ValidResponse("Car"));
+        });
+        var dataUrl = "data:image/png;base64," +
+            new string('A', ImageAnalysisSession.MaximumImageBase64Characters + 4);
+        var selectionId = session.BeginSelection();
+
+        await session.AnalyzeAsync(selectionId, dataUrl);
+
+        Assert.AreEqual(0, requestCount);
+        Assert.AreEqual(ImageState.Failure, session.State);
+        Assert.AreEqual(ImageAnalysisSession.InvalidImageMessage, session.ErrorMessage);
+        Assert.IsNull(session.PreviewImage);
+    }
+
+    [TestMethod]
+    [DataRow("data:image/webp;base64,AQ==")]
+    [DataRow("data:image/png;charset=utf-8;base64,AQ==")]
+    [DataRow("data:text/plain;base64,AQ==")]
+    public async Task AnalyzeAsync_UnsupportedDataUrlMediaPrefixIsRejected(string dataUrl)
+    {
+        var requestCount = 0;
+        using var session = CreateSession((_, _) =>
+        {
+            requestCount++;
+            return Task.FromResult(ValidResponse("Car"));
+        });
+        var selectionId = session.BeginSelection();
+
+        await session.AnalyzeAsync(selectionId, dataUrl);
+
+        Assert.AreEqual(0, requestCount);
+        Assert.AreEqual(ImageState.Failure, session.State);
+        Assert.AreEqual(ImageAnalysisSession.InvalidImageMessage, session.ErrorMessage);
+    }
+
     private static ImageAnalysisSession CreateSession(
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> response) =>
         new(

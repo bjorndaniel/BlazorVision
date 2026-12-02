@@ -14,7 +14,15 @@
 <div class="row justify-content-center">
     <div class="col text-center">
         <label class="d-block" for="fileInput">Upload an image to get a prediction</label>
-        <input id="fileInput" type="file" accept="image/*" @ref="fileInput" @onchange="ImageSelected">
+        <input id="fileInput"
+               type="file"
+               accept="image/jpeg,image/png,image/gif,image/bmp"
+               aria-describedby="imageUploadLimits"
+               @ref="fileInput"
+               @onchange="ImageSelected">
+        <small id="imageUploadLimits" class="d-block text-muted">
+            JPEG, PNG, GIF, or BMP; maximum 4 MiB, 8,192 pixels per side, and 40 megapixels.
+        </small>
     </div>
 </div>
 <br />

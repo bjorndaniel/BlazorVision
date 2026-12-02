@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const path = require("node:path");
-const { createImageLifecycle } = require(path.join(
+const { createImageLifecycle, imageLimits } = require(path.join(
     __dirname,
     "../../BlazorVision/wwwroot/js/site.js"));
 
@@ -52,6 +52,8 @@ function createEnvironment() {
         constructor() {
             this.onload = null;
             this.onerror = null;
+            this.naturalWidth = 1;
+            this.naturalHeight = 1;
             this.assignedSources = [];
             this._src = "";
             FakeImage.instances.push(this);
@@ -266,6 +268,128 @@ async function capturedLateCallbackCannotCompleteSupersedingOperation() {
     });
 }
 
+async function oversizedFileIsRejectedBeforeReadAndSupersedesPriorWork() {
+    const environment = createEnvironment();
+    const lifecycle = createImageLifecycle(environment);
+    const oldPromise = lifecycle.readImage(validInput, "component", 70);
+    const oldReader = environment.readers[0];
+    const oversizedInput = {
+        files: [{
+            size: imageLimits.maximumImageBytes + 1,
+            type: "image/png"
+        }]
+    };
+
+    const oversizedResult = await lifecycle.readImage(oversizedInput, "component", 71);
+
+    assert.equal(oldReader.abortCount, 1);
+    assert.equal(oldReader.onload, null);
+    assert.equal(oldReader.onerror, null);
+    assert.equal(oldReader.onabort, null);
+    assert.equal(environment.timers.get(1).clearCount, 1);
+    assert.equal(environment.readers.length, 1,
+        "an oversized file must be rejected before FileReader construction");
+    assert.deepEqual(await oldPromise, {
+        selectionId: 70,
+        succeeded: false,
+        dataUrl: null
+    });
+    assert.deepEqual(oversizedResult, {
+        selectionId: 71,
+        succeeded: false,
+        dataUrl: null
+    });
+}
+
+async function unsupportedImageMimeTypeIsRejectedBeforeRead() {
+    const environment = createEnvironment();
+    const lifecycle = createImageLifecycle(environment);
+
+    const result = await lifecycle.readImage({
+        files: [{ size: 10, type: "image/svg+xml" }]
+    }, "component", 80);
+
+    assert.equal(environment.readers.length, 0);
+    assert.deepEqual(result, {
+        selectionId: 80,
+        succeeded: false,
+        dataUrl: null
+    });
+}
+
+async function overDimensionProbeFailsAndCleansImmediatelyAndIdempotently() {
+    const environment = createEnvironment();
+    const lifecycle = createImageLifecycle(environment);
+    const promise = lifecycle.readImage(validInput, "component", 90);
+    environment.readers[0].succeed("data:image/png;base64,AQ==");
+    const probe = environment.images[0];
+    probe.naturalWidth = imageLimits.maximumImageWidth + 1;
+    probe.naturalHeight = 1;
+    const capturedLoad = probe.onload;
+
+    capturedLoad();
+
+    assert.equal(probe.onload, null);
+    assert.equal(probe.onerror, null);
+    assert.equal(probe.src, "");
+    assert.equal(environment.timers.get(1).clearCount, 1);
+    assert.equal(lifecycle.cancelImageRead("component", 90), false);
+    assert.deepEqual(await promise, {
+        selectionId: 90,
+        succeeded: false,
+        dataUrl: null
+    });
+
+    capturedLoad();
+    assert.deepEqual(probe.assignedSources, ["data:image/png;base64,AQ==", ""]);
+    assert.equal(environment.timers.get(1).clearCount, 1);
+}
+
+async function overPixelCountProbeFailsAndCleansImmediately() {
+    const environment = createEnvironment();
+    const lifecycle = createImageLifecycle(environment);
+    const promise = lifecycle.readImage(validInput, "component", 100);
+    environment.readers[0].succeed("data:image/png;base64,AQ==");
+    const probe = environment.images[0];
+    probe.naturalWidth = 8000;
+    probe.naturalHeight = 5001;
+
+    probe.onload();
+
+    assert.ok(probe.naturalWidth <= imageLimits.maximumImageWidth);
+    assert.ok(probe.naturalHeight <= imageLimits.maximumImageHeight);
+    assert.ok(probe.naturalWidth * probe.naturalHeight > imageLimits.maximumImagePixels);
+    assert.equal(probe.onload, null);
+    assert.equal(probe.onerror, null);
+    assert.equal(probe.src, "");
+    assert.equal(environment.timers.get(1).clearCount, 1);
+    assert.deepEqual(await promise, {
+        selectionId: 100,
+        succeeded: false,
+        dataUrl: null
+    });
+}
+
+async function mismatchedDataUrlMediaTypeFailsBeforeProbe() {
+    const environment = createEnvironment();
+    const lifecycle = createImageLifecycle(environment);
+    const promise = lifecycle.readImage(validInput, "component", 110);
+    const reader = environment.readers[0];
+
+    reader.succeed("data:image/webp;base64,AQ==");
+
+    assert.equal(environment.images.length, 0);
+    assert.equal(reader.onload, null);
+    assert.equal(reader.onerror, null);
+    assert.equal(reader.onabort, null);
+    assert.equal(environment.timers.get(1).clearCount, 1);
+    assert.deepEqual(await promise, {
+        selectionId: 110,
+        succeeded: false,
+        dataUrl: null
+    });
+}
+
 (async function run() {
     await pendingProbeIsImmediatelyCleanedWhenSuperseded();
     await invalidSelectionStillSupersedesLoadingReader();
@@ -273,7 +397,12 @@ async function capturedLateCallbackCannotCompleteSupersedingOperation() {
     await explicitDisposalCancellationCleansOutstandingOperation();
     await separateOwnersDoNotCancelEachOthersWork();
     await capturedLateCallbackCannotCompleteSupersedingOperation();
-    console.log("site lifecycle harness: 6 tests passed");
+    await oversizedFileIsRejectedBeforeReadAndSupersedesPriorWork();
+    await unsupportedImageMimeTypeIsRejectedBeforeRead();
+    await overDimensionProbeFailsAndCleansImmediatelyAndIdempotently();
+    await overPixelCountProbeFailsAndCleansImmediately();
+    await mismatchedDataUrlMediaTypeFailsBeforeProbe();
+    console.log("site lifecycle harness: 11 tests passed");
 })().catch(function (error) {
     console.error(error);
     process.exitCode = 1;

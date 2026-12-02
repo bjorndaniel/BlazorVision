@@ -18,7 +18,25 @@ public sealed class ImageAnalysisSession : IDisposable
     /// </summary>
     public const int MaximumResponseBodyBytes = 1024 * 1024;
 
+    /// <summary>
+    /// Maximum encoded image-file bytes accepted for a prediction. Four MiB covers normal
+    /// Custom Vision browser-demo inputs while bounding data-URL and request allocations.
+    /// </summary>
+    public const int MaximumImageBytes = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// Maximum base64 payload characters needed to represent <see cref="MaximumImageBytes"/>.
+    /// </summary>
+    public const int MaximumImageBase64Characters = ((MaximumImageBytes + 2) / 3) * 4;
+
     private const int ResponseReadBufferBytes = 8192;
+    private static readonly string[] AcceptedImageDataUrlPrefixes =
+    [
+        "data:image/jpeg;base64,",
+        "data:image/png;base64,",
+        "data:image/gif;base64,",
+        "data:image/bmp;base64,"
+    ];
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly object gate = new();
     private readonly HttpClient httpClient;
@@ -294,22 +312,60 @@ public sealed class ImageAnalysisSession : IDisposable
 
     private static byte[] DecodeImageDataUrl(string imageDataUrl)
     {
-        if (string.IsNullOrWhiteSpace(imageDataUrl) ||
-            !imageDataUrl.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrEmpty(imageDataUrl))
         {
             throw new FormatException();
         }
 
-        var separatorIndex = imageDataUrl.IndexOf(',', StringComparison.Ordinal);
-        if (separatorIndex < 0 ||
-            separatorIndex == imageDataUrl.Length - 1 ||
-            !imageDataUrl[..separatorIndex].EndsWith(";base64", StringComparison.OrdinalIgnoreCase))
+        var payloadStart = -1;
+        foreach (var prefix in AcceptedImageDataUrlPrefixes)
+        {
+            if (imageDataUrl.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                payloadStart = prefix.Length;
+                break;
+            }
+        }
+
+        if (payloadStart < 0)
         {
             throw new FormatException();
         }
 
-        var bytes = Convert.FromBase64String(imageDataUrl[(separatorIndex + 1)..]);
-        if (bytes.Length == 0)
+        var payload = imageDataUrl.AsSpan(payloadStart);
+        if (payload.Length == 0 ||
+            payload.Length > MaximumImageBase64Characters ||
+            payload.Length % 4 != 0)
+        {
+            throw new FormatException();
+        }
+
+        var padding = payload[^1] == '='
+            ? payload[^2] == '=' ? 2 : 1
+            : 0;
+        var contentLength = payload.Length - padding;
+        for (var index = 0; index < contentLength; index++)
+        {
+            var character = payload[index];
+            if (!((character >= 'A' && character <= 'Z') ||
+                  (character >= 'a' && character <= 'z') ||
+                  (character >= '0' && character <= '9') ||
+                  character is '+' or '/'))
+            {
+                throw new FormatException();
+            }
+        }
+
+        var decodedLength = (payload.Length / 4 * 3) - padding;
+        if (decodedLength <= 0 || decodedLength > MaximumImageBytes)
+        {
+            throw new FormatException();
+        }
+
+        var bytes = new byte[decodedLength];
+        if (!Convert.TryFromBase64Chars(payload, bytes, out var bytesWritten) ||
+            bytesWritten != decodedLength ||
+            bytesWritten > MaximumImageBytes)
         {
             throw new FormatException();
         }

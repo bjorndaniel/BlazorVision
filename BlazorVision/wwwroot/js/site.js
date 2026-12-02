@@ -1,6 +1,21 @@
 ﻿(function (global) {
     "use strict";
 
+    // Custom Vision accepts ordinary raster images; these limits also bound browser-side
+    // FileReader/base64 work and decoded-image resource use for this demonstration app.
+    const maximumImageBytes = 4 * 1024 * 1024;
+    const maximumBase64Characters = Math.ceil(maximumImageBytes / 3) * 4;
+    const maximumImageWidth = 8192;
+    const maximumImageHeight = 8192;
+    const maximumImagePixels = 40 * 1000 * 1000;
+    const acceptedImageTypes = Object.freeze([
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/bmp"
+    ]);
+    const acceptedImageTypeSet = new Set(acceptedImageTypes);
+
     const createImageLifecycle = function (environment) {
         const operations = new Map();
         const timeoutMilliseconds = 30000;
@@ -84,9 +99,12 @@
             cancelImageRead(componentId);
 
             const file = input && input.files ? input.files[0] : null;
-            if (!file || file.size === 0 ||
-                typeof file.type !== "string" ||
-                !file.type.toLowerCase().startsWith("image/")) {
+            const mediaType = file && typeof file.type === "string"
+                ? file.type.toLowerCase()
+                : "";
+            if (!file || !Number.isFinite(file.size) || file.size <= 0 ||
+                file.size > maximumImageBytes ||
+                !acceptedImageTypeSet.has(mediaType)) {
                 return Promise.resolve(failed(selectionId));
             }
 
@@ -128,6 +146,13 @@
                         return;
                     }
 
+                    const expectedPrefix = "data:" + mediaType + ";base64,";
+                    if (reader.result.length > expectedPrefix.length + maximumBase64Characters ||
+                        reader.result.slice(0, expectedPrefix.length).toLowerCase() !== expectedPrefix) {
+                        complete(operation, failed(selectionId));
+                        return;
+                    }
+
                     operation.dataUrl = reader.result;
                     let probe;
                     try {
@@ -143,6 +168,16 @@
                     };
                     probe.onload = function () {
                         if (operations.get(componentId) !== operation) {
+                            complete(operation, failed(selectionId));
+                            return;
+                        }
+
+                        const width = probe.naturalWidth;
+                        const height = probe.naturalHeight;
+                        if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+                            width <= 0 || height <= 0 ||
+                            width > maximumImageWidth || height > maximumImageHeight ||
+                            width * height > maximumImagePixels) {
                             complete(operation, failed(selectionId));
                             return;
                         }
@@ -175,7 +210,16 @@
     };
 
     if (typeof module === "object" && module !== null && module.exports) {
-        module.exports = { createImageLifecycle: createImageLifecycle };
+        module.exports = {
+            createImageLifecycle: createImageLifecycle,
+            imageLimits: Object.freeze({
+                maximumImageBytes: maximumImageBytes,
+                maximumImageWidth: maximumImageWidth,
+                maximumImageHeight: maximumImageHeight,
+                maximumImagePixels: maximumImagePixels,
+                acceptedImageTypes: acceptedImageTypes
+            })
+        };
     }
 
     if (global !== null && global.window === global) {
