@@ -91,6 +91,39 @@ public sealed class PredictionAnalyzerTests
     }
 
     [TestMethod]
+    public void Analyze_FiltersNullPredictionEntries()
+    {
+        const string response = """
+            {
+              "predictions": [
+                { "probability": 0.80, "tagId": "lower", "tagName": "Car" },
+                null,
+                { "probability": 0.90, "tagId": "higher", "tagName": "Train" }
+              ]
+            }
+            """;
+
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        Assert.AreEqual(ImageState.Done, analysis.State);
+        CollectionAssert.AreEqual(
+            new[] { "higher", "lower" },
+            analysis.Predictions.Select(prediction => prediction.tagId).ToArray());
+    }
+
+    [TestMethod]
+    public void Analyze_ReturnsFailureForOnlyNullPredictionEntries()
+    {
+        const string response = """{ "predictions": [null] }""";
+
+        var analysis = PredictionAnalyzer.Analyze(response);
+
+        Assert.AreEqual(ImageState.Failure, analysis.State);
+        Assert.IsEmpty(analysis.Predictions);
+        Assert.IsNull(analysis.MostLikelyPrediction);
+    }
+
+    [TestMethod]
     public void Analyze_ReturnsFailureForEmptyPredictionCollection()
     {
         const string response = """{ "predictions": [] }""";

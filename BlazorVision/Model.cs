@@ -6,7 +6,7 @@ public class Predictions
     public string project { get; set; } = string.Empty;
     public string iteration { get; set; } = string.Empty;
     public DateTime created { get; set; }
-    public Prediction[] predictions { get; set; } = [];
+    public Prediction?[] predictions { get; set; } = [];
 }
 
 public class Prediction

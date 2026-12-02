@@ -12,6 +12,7 @@ public static class PredictionAnalyzer
         {
             var predictions = JsonSerializer.Deserialize<Predictions>(response);
             var topPredictions = predictions?.predictions?
+                .OfType<Prediction>()
                 .OrderByDescending(prediction => prediction.probability)
                 .Take(3)
                 .ToArray() ?? [];
