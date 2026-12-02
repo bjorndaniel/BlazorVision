@@ -31,7 +31,17 @@ public static class PredictionAnalyzer
     }
 }
 
-public readonly record struct PredictionAnalysis(ImageState State, IReadOnlyList<Prediction> Predictions)
+public readonly record struct PredictionAnalysis
 {
-    public Prediction? MostLikelyPrediction => Predictions?.FirstOrDefault();
+    private readonly IReadOnlyList<Prediction>? predictions;
+
+    public PredictionAnalysis(ImageState state, IReadOnlyList<Prediction> predictions)
+    {
+        State = state;
+        this.predictions = predictions;
+    }
+
+    public ImageState State { get; }
+    public IReadOnlyList<Prediction> Predictions => predictions ?? [];
+    public Prediction? MostLikelyPrediction => Predictions.FirstOrDefault();
 }

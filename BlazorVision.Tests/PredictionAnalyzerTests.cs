@@ -4,6 +4,16 @@ namespace BlazorVision.Tests;
 public sealed class PredictionAnalyzerTests
 {
     [TestMethod]
+    public void PredictionAnalysis_DefaultHasEmptyPredictions()
+    {
+        var analysis = default(PredictionAnalysis);
+
+        Assert.IsNotNull(analysis.Predictions);
+        Assert.IsEmpty(analysis.Predictions);
+        Assert.IsNull(analysis.MostLikelyPrediction);
+    }
+
+    [TestMethod]
     public void Analyze_OrdersPredictionsByDescendingProbability()
     {
         const string response = """
